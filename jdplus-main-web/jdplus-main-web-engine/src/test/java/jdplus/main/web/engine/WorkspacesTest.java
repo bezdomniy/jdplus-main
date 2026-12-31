@@ -29,6 +29,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import jdplus.sa.base.api.EstimationPolicy;
@@ -515,16 +516,52 @@ class WorkspacesTest {
     /**
      * The xml files are the same as those of the desktop application.
      */
+    /**
+     * Compares the files, character by character, with those of the desktop application when it saves the same workspace.
+     */
+    private static void assertSameFiles(Path actual, Path source, Path expected) throws IOException {
+        try (FileWorkspace from = FileWorkspace.open(source);
+                FileWorkspace to = FileWorkspace.create(expected)) {
+            to.setName(from.getName());
+            for (WorkspaceItemDescriptor item : from.getItems()) {
+                to.store(item, from.load(item.getKey()));
+            }
+        }
+        assertThat(actual).hasSameTextualContentAs(expected);
+        Map<String, String> texts = textsOf(expected);
+        assertThat(texts).isNotEmpty();
+        assertThat(textsOf(actual)).isEqualTo(texts);
+    }
+
+    private static Map<String, String> textsOf(Path index) throws IOException {
+        Path folder = index.resolveSibling(index.getFileName().toString().replace(".xml", ""));
+        Map<String, String> result = new TreeMap<>();
+        try (Stream<Path> files = Files.walk(folder)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                String path = folder.relativize(file).toString();
+                // the desktop application gives random ids to the series without link
+                String text = Files.readString(file)
+                        .replaceAll("identifier=\"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\"", "");
+                // unspecified frequency of X-13: -1 when it is missing in the file, 0 in the default specifications
+                result.put(
+                        path,
+                        path.startsWith(X13Handlers.X13SPEC_REPO)
+                                ? text.replaceAll("(<item name=\"frequency\">\\s*<integer>)-1<", "$10<")
+                                : text);
+            }
+        }
+        return result;
+    }
+
     @Test
     void writeVersion3(@TempDir Path root, @TempDir Path target) throws Exception {
         Path source = createVersion3(root), copy = target.resolve("copy.xml");
         Map<String, Object> workspace = read(source);
         writeAll(workspace, copy);
-        assertThat(parse(copy)).isEqualTo(parse(source));
+        assertSameFiles(copy, source, target.resolve("expected.xml"));
         for (Map<String, Object> item : list(workspace.get("items"))) {
             String path = (String) item.get("path");
             Path original = root.resolve("My workspace").resolve(path);
-            assertThat(parse(target.resolve("copy").resolve(path))).as(path).isEqualTo(parse(original));
             assertThat(write(item, original)).as(path).doesNotContainKey("xml");
         }
         assertThat(assertSameContent(workspace, copy)).isPositive();
@@ -577,6 +614,7 @@ class WorkspacesTest {
                                 expected,
                                 expected instanceof SaSpecification sa ? sa.setFrequency(12) : withFrequency(expected));
             }
+            assertSameFiles(index, index, root.resolve(name + "-expected.xml"));
         }
     }
 
@@ -601,6 +639,7 @@ class WorkspacesTest {
             assertThat(write(item, VERSION2.resolveSibling("generic_ws").resolve((String) item.get("path"))))
                     .doesNotContainKey("xml");
         }
+        assertSameFiles(copy, VERSION2, target.resolve("expected.xml"));
         // comment of an item of the index
         assertThat(parse(copy).toString()).contains("hello world");
         // the links with the data are kept

@@ -43,7 +43,9 @@ function toNode(element: Element): XmlNode {
 }
 
 function parseXml(content: Uint8Array): XmlNode {
-  const document = new DOMParser().parseFromString(decode(content), "text/xml");
+  const encoding = /^<\?xml[^>]*\sencoding=["']([^"']+)["']/.exec(decode(content.subarray(0, 200)))?.[1] ?? "UTF-8";
+  // the invalid characters are refused by the desktop application too
+  const document = new DOMParser().parseFromString(new TextDecoder(encoding, { fatal: true }).decode(content), "text/xml");
   if (document.querySelector("parsererror")) throw new Error("the file is not a valid xml file");
   return toNode(document.documentElement);
 }

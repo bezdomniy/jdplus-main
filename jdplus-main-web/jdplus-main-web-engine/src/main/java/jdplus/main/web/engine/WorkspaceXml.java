@@ -39,18 +39,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jdplus.toolkit.base.api.data.Parameter;
 import jdplus.toolkit.base.api.data.ParameterType;
+import jdplus.toolkit.base.api.information.Information;
 import jdplus.toolkit.base.api.information.InformationSet;
-import jdplus.toolkit.base.api.math.matrices.Matrix;
 import jdplus.toolkit.base.api.processing.AlgorithmDescriptor;
 import jdplus.toolkit.base.api.stats.StatisticalTest;
 import jdplus.toolkit.base.api.timeseries.TimeSelector;
 import jdplus.toolkit.base.api.timeseries.Ts;
+import jdplus.toolkit.base.api.timeseries.TsCollection;
 import jdplus.toolkit.base.api.timeseries.TsData;
 import jdplus.toolkit.base.api.timeseries.TsMoniker;
 import jdplus.toolkit.base.api.timeseries.TsUnit;
@@ -74,6 +76,7 @@ import jdplus.toolkit.base.xml.information.XmlRegItem;
 import jdplus.toolkit.base.xml.information.XmlStatisticalTest;
 import jdplus.toolkit.base.xml.information.XmlStrings;
 import jdplus.toolkit.base.xml.information.XmlTs;
+import jdplus.toolkit.base.xml.information.XmlTsCollection;
 import jdplus.toolkit.base.xml.information.XmlTsData;
 import jdplus.toolkit.base.xml.information.XmlTsMoniker;
 import jdplus.toolkit.base.xml.information.XmlTsUnit;
@@ -83,14 +86,23 @@ import org.jspecify.annotations.Nullable;
 /**
  * Converts the xml bindings of the desktop workspaces from and to xml without JAXB, which doesn't work in WebAssembly
  * and would considerably increase the size of the engine.
+ * <p>
+ * The desktop application uses JAXB, so the same files must be written, and the same content must be read, even from
+ * the files that are not valid: JAXB ignores what is unknown or can't be parsed.
  */
 @lombok.experimental.UtilityClass
 class WorkspaceXml {
 
     /**
      * Element of an xml file; the files are parsed by the browser: {tag, attributes, children, text}
+     *
+     * @param text null if the element can't have a text
      */
-    record Element(String tag, Map<?, ?> attributes, List<Element> children, String text) {
+    record Element(
+            String tag,
+            Map<?, ?> attributes,
+            List<Element> children,
+            @Nullable String text) {
 
         static Element parse(Object source) {
             Map<?, ?> node = (Map<?, ?>) source;
@@ -108,7 +120,7 @@ class WorkspaceXml {
                     tag,
                     attributes,
                     Arrays.stream(children).filter(Objects::nonNull).toList(),
-                    "");
+                    null);
         }
 
         static Element of(String tag, @Nullable Element... children) {
@@ -132,7 +144,8 @@ class WorkspaceXml {
         }
 
         private void write(StringBuilder out, int level, String prefix, String declaration) {
-            String indent = "    ".repeat(level);
+            // JAXB starts again from the left every 8 levels
+            String indent = "    ".repeat(level % 8);
             out.append(indent).append('<').append(prefix).append(tag).append(declaration);
             attributes.forEach((name, value) -> {
                 if (value != null) {
@@ -141,7 +154,7 @@ class WorkspaceXml {
                     out.append('"');
                 }
             });
-            if (children.isEmpty() && text.isEmpty()) {
+            if (children.isEmpty() && text == null) {
                 out.append("/>\n");
                 return;
             }
@@ -164,17 +177,11 @@ class WorkspaceXml {
                     case '<' -> out.append("&lt;");
                     case '>' -> out.append("&gt;");
                     case '"' -> out.append(attribute ? "&quot;" : "\"");
-                    case '\r' -> out.append("&#xD;");
-                    case '\n', '\t' -> {
-                        if (attribute) {
-                            out.append("&#x").append(Integer.toHexString(c)).append(';');
-                        } else {
-                            out.append(c);
-                        }
-                    }
+                    case '\r' -> out.append("&#13;");
+                    case '\n' -> out.append(attribute ? "&#10;" : "\n");
                     default -> {
-                        // the other control characters are not allowed in xml
-                        if (c >= 0x20) {
+                        // the other control characters are not allowed in xml: nobody could read the file
+                        if (c >= 0x20 && c < 0xFFFE || c == '\t') {
                             out.append(c);
                         }
                     }
@@ -191,16 +198,21 @@ class WorkspaceXml {
             return value == null ? null : toBoolean(value);
         }
 
-        @Nullable Element child(String tag) {
-            return children.stream().filter(o -> o.tag.equals(tag)).findFirst().orElse(null);
+        /**
+         * @return the last valid value, like JAXB
+         */
+        <T> @Nullable T child(String tag, Function<Element, @Nullable T> mapper) {
+            T result = null;
+            for (Element child : children) {
+                if (child.tag.equals(tag)) {
+                    T value = mapper.apply(child);
+                    result = value == null ? result : value;
+                }
+            }
+            return result;
         }
 
-        <T> @Nullable T child(String tag, Function<Element, T> mapper) {
-            Element child = child(tag);
-            return child == null ? null : mapper.apply(child);
-        }
-
-        <T> T child(String tag, Function<Element, T> mapper, T defaultValue) {
+        <T> T child(String tag, Function<Element, @Nullable T> mapper, T defaultValue) {
             T result = child(tag, mapper);
             return result == null ? defaultValue : result;
         }
@@ -214,66 +226,143 @@ class WorkspaceXml {
             return result.length == 0 ? null : result;
         }
 
-        int integer() {
-            return Integer.parseInt(text.trim());
+        @Nullable Integer integer() {
+            return toInteger(text);
         }
 
-        double number() {
-            return toDouble(text.trim());
+        @Nullable Double number() {
+            return toDouble(text);
         }
 
-        double[] numbers() {
-            return tokens().mapToDouble(WorkspaceXml::toDouble).toArray();
+        int @Nullable [] integers() {
+            Integer[] result = tokens().map(WorkspaceXml::toInteger).toArray(Integer[]::new);
+            return Arrays.asList(result).contains(null)
+                    ? null
+                    : Arrays.stream(result).mapToInt(o -> o).toArray();
         }
 
-        Stream<String> tokens() {
+        double @Nullable [] numbers() {
+            Double[] result = tokens().map(WorkspaceXml::toDouble).toArray(Double[]::new);
+            return Arrays.asList(result).contains(null)
+                    ? null
+                    : Arrays.stream(result).mapToDouble(o -> o).toArray();
+        }
+
+        private Stream<String> tokens() {
             return Arrays.stream(text.trim().split("\\s+")).filter(o -> !o.isEmpty());
         }
     }
 
-    private static double toDouble(String text) {
-        return switch (text) {
+    /**
+     * @return null if the text is not valid
+     */
+    private static @Nullable Integer toInteger(String text) {
+        int result = 0, sign = 1;
+        for (char c : text.toCharArray()) {
+            if (c >= '0' && c <= '9') {
+                result = result * 10 + (c - '0');
+            } else if (c == '-') {
+                sign = -1;
+            } else if (c != '+' && !Character.isWhitespace(c)) {
+                return null;
+            }
+        }
+        return sign * result;
+    }
+
+    /**
+     * @return null if the text is not valid
+     */
+    private static @Nullable Double toDouble(String text) {
+        String value = text.trim();
+        return switch (value) {
+            case "NaN" -> Double.NaN;
             case "INF" -> Double.POSITIVE_INFINITY;
             case "-INF" -> Double.NEGATIVE_INFINITY;
-            default -> Double.parseDouble(text);
+            default -> {
+                // Java accepts other forms, like "Infinity" or "1d"
+                if (!value.matches("[0-9.+-]|[0-9.+-].*[0-9.+-]")) {
+                    yield null;
+                }
+                try {
+                    yield Double.valueOf(value);
+                } catch (NumberFormatException ex) {
+                    yield null;
+                }
+            }
         };
     }
 
-    private static boolean toBoolean(String text) {
+    /**
+     * @return null if the text is not valid
+     */
+    private static @Nullable Boolean toBoolean(String text) {
         return switch (text.trim()) {
-            case "true", "1" -> true;
-            case "false", "0" -> false;
-            default -> throw new IllegalArgumentException("Invalid boolean '" + text + "'");
+            case "true", "1" -> Boolean.TRUE;
+            case "false", "0" -> Boolean.FALSE;
+            default -> null;
         };
+    }
+
+    private static <E extends Enum<E>> @Nullable E toEnum(Class<E> type, @Nullable String text) {
+        return text == null
+                ? null
+                : Arrays.stream(type.getEnumConstants())
+                        .filter(o -> o.name().equals(text.trim()))
+                        .findFirst()
+                        .orElse(null);
+    }
+
+    private static void checkRoot(Element source, String tag) {
+        if (!source.tag().equals(tag)) {
+            throw new IllegalArgumentException("Unexpected element '" + source.tag() + "' instead of '" + tag + "'");
+        }
     }
 
     static XmlInformationSet informationSet(Element source) {
+        checkRoot(source, "informationSet");
+        return subset(source);
+    }
+
+    private static XmlInformationSet subset(Element source) {
         XmlInformationSet result = new XmlInformationSet();
         result.item = source.children(
                 "item",
                 item -> new XmlInformation(
                         item.attribute("name"),
-                        item.children().isEmpty()
-                                ? null
-                                : information(item.children().getFirst())),
+                        item.children().stream()
+                                .filter(o -> INFORMATION_TAGS.contains(o.tag()))
+                                .reduce((first, second) -> second)
+                                .map(WorkspaceXml::information)
+                                .orElse(null)),
                 XmlInformation[]::new);
-        if (result.item != null) {
-            // ignored by the desktop application too
-            result.item =
-                    Arrays.stream(result.item).filter(WorkspaceXml::hasValue).toArray(XmlInformation[]::new);
-        }
         return result;
     }
 
-    private static boolean hasValue(XmlInformation item) {
-        try {
-            return item.toInformation() != null;
-        } catch (Exception ex) {
-            throw new IllegalArgumentException("Invalid item '" + item.name + "'", ex);
-        }
-    }
+    private static final Set<String> INFORMATION_TAGS = Set.of(
+            "boolean",
+            "double",
+            "integer",
+            "string",
+            "integers",
+            "doubles",
+            "booleans",
+            "strings",
+            "subset",
+            "method",
+            "tsdata",
+            "moniker",
+            "ts",
+            "tsunit",
+            "tscollection",
+            "span",
+            "test",
+            "regitem",
+            "param",
+            "params",
+            "matrix");
 
-    private static Object information(Element source) {
+    private static @Nullable Object information(Element source) {
         return switch (source.tag()) {
             case "boolean" -> toBoolean(source.text());
             case "double" -> source.number();
@@ -281,8 +370,7 @@ class WorkspaceXml {
             case "string" -> source.text();
             case "integers" -> {
                 XmlIntegers result = new XmlIntegers();
-                result.items = source.child(
-                        "Values", o -> o.tokens().mapToInt(Integer::parseInt).toArray());
+                result.items = source.child("Values", Element::integers);
                 yield result;
             }
             case "doubles" -> {
@@ -290,12 +378,20 @@ class WorkspaceXml {
                 result.data = source.child("Values", Element::numbers);
                 yield result;
             }
+            case "booleans" -> {
+                Boolean[] items = source.children("item", o -> toBoolean(o.text()), Boolean[]::new);
+                boolean[] result = new boolean[items == null ? 0 : items.length];
+                for (int i = 0; i < result.length; i++) {
+                    result[i] = items[i];
+                }
+                yield result;
+            }
             case "strings" -> {
                 XmlStrings result = new XmlStrings();
                 result.items = source.child("items", Element::text);
                 yield result;
             }
-            case "subset" -> informationSet(source);
+            case "subset" -> subset(source);
             case "method" -> {
                 XmlAlgorithm result = new XmlAlgorithm();
                 result.version = source.attribute("version");
@@ -307,6 +403,18 @@ class WorkspaceXml {
             case "moniker" -> moniker(source);
             case "ts" -> ts(source);
             case "tsunit" -> unit(source);
+            case "tscollection" -> {
+                XmlTsCollection result = new XmlTsCollection();
+                result.metadata = source.child("metadata", WorkspaceXml::metaData);
+                result.tslist = source.child("data", o -> {
+                    XmlTs[] items = o.children("ts", WorkspaceXml::ts, XmlTs[]::new);
+                    return items == null ? new XmlTs[0] : items;
+                });
+                result.name = source.attribute("name");
+                result.source = source.attribute("source");
+                result.identifier = source.attribute("identifier");
+                yield result;
+            }
             case "span" -> span(source);
             case "test" -> {
                 XmlStatisticalTest result = new XmlStatisticalTest();
@@ -331,8 +439,8 @@ class WorkspaceXml {
             }
             case "matrix" -> {
                 XmlMatrix result = new XmlMatrix();
-                result.nrows = Integer.parseInt(source.attribute("nrows"));
-                result.ncolumns = Integer.parseInt(source.attribute("ncolumns"));
+                result.nrows = size(source.attribute("nrows"));
+                result.ncolumns = size(source.attribute("ncolumns"));
                 result.data = source.child("data", Element::numbers);
                 yield result;
             }
@@ -340,12 +448,18 @@ class WorkspaceXml {
         };
     }
 
+    private static int size(@Nullable String text) {
+        Integer result = text == null ? null : toInteger(text);
+        return result == null ? 0 : result;
+    }
+
     private static XmlParameter parameter(Element source) {
         XmlParameter result = new XmlParameter();
         result.name = source.attribute("name");
-        String type = source.attribute("type");
-        result.type = type == null ? null : ParameterType.valueOf(type);
+        result.type = toEnum(ParameterType.class, source.attribute("type"));
         result.value = source.child("value", Element::number);
+        result.stde = source.child("stde", Element::number);
+        result.tstat = source.child("tstat", Element::number);
         return result;
     }
 
@@ -380,19 +494,7 @@ class WorkspaceXml {
         result.unit = source.child("unit", WorkspaceXml::unit);
         result.start = source.child("start", Element::text);
         result.data = source.child("data", Element::numbers);
-        result.metaData = source.child("metaData", o -> {
-            XmlMetaData metaData = new XmlMetaData();
-            metaData.properties = o.children(
-                    "property",
-                    p -> {
-                        XmlProperty property = new XmlProperty();
-                        property.name = p.attribute("name");
-                        property.value = p.attribute("value");
-                        return property;
-                    },
-                    XmlProperty[]::new);
-            return metaData;
-        });
+        result.metaData = source.child("metaData", WorkspaceXml::metaData);
         result.name = source.attribute("name");
         result.source = source.attribute("source");
         result.identifier = source.attribute("identifier");
@@ -401,6 +503,20 @@ class WorkspaceXml {
             result.source = "";
             result.identifier = "";
         }
+        return result;
+    }
+
+    private static XmlMetaData metaData(Element source) {
+        XmlMetaData result = new XmlMetaData();
+        result.properties = source.children(
+                "property",
+                o -> {
+                    XmlProperty property = new XmlProperty();
+                    property.name = o.attribute("name");
+                    property.value = o.attribute("value");
+                    return property;
+                },
+                XmlProperty[]::new);
         return result;
     }
 
@@ -431,9 +547,10 @@ class WorkspaceXml {
     }
 
     static XmlTsVariables variables(Element source) {
+        checkRoot(source, "tsVariables");
         XmlTsVariables result = new XmlTsVariables();
         result.name = source.attribute("name");
-        result.vars = source.children().stream()
+        XmlNamedObject[] variables = source.children().stream()
                 .map(o -> switch (o.tag()) {
                     case "tsVariable" -> {
                         XmlTsVariable variable = new XmlTsVariable();
@@ -448,20 +565,26 @@ class WorkspaceXml {
                         variable.moniker = o.child("moniker", WorkspaceXml::moniker);
                         yield variable;
                     }
-                    default -> throw new IllegalArgumentException("Unsupported variable '" + o.tag() + "'");
+                    default -> null;
                 })
+                .filter(Objects::nonNull)
                 .toArray(XmlNamedObject[]::new);
+        result.vars = variables.length == 0 ? null : variables;
         return result;
     }
 
     static XmlCalendars calendars(Element source) {
+        checkRoot(source, "calendars");
         XmlCalendars result = new XmlCalendars();
-        result.calendars =
-                source.children().stream().map(WorkspaceXml::calendar).toArray(AbstractXmlCalendar[]::new);
+        AbstractXmlCalendar[] calendars = source.children().stream()
+                .map(WorkspaceXml::calendar)
+                .filter(Objects::nonNull)
+                .toArray(AbstractXmlCalendar[]::new);
+        result.calendars = calendars.length == 0 ? null : calendars;
         return result;
     }
 
-    private static AbstractXmlCalendar calendar(Element source) {
+    private static @Nullable AbstractXmlCalendar calendar(Element source) {
         AbstractXmlCalendar result = switch (source.tag()) {
             case "nationalCalendar" -> {
                 XmlNationalCalendar calendar = new XmlNationalCalendar();
@@ -485,14 +608,17 @@ class WorkspaceXml {
                             XmlWeightedItem item = new XmlWeightedItem();
                             item.item = o.child("item", Element::text);
                             item.weight = o.child("weight", Element::number, 0d);
+                            item.reference = o.attribute("ref");
                             return item;
                         },
                         XmlWeightedItem[]::new);
                 yield calendar;
             }
-            default -> throw new IllegalArgumentException("Unsupported calendar '" + source.tag() + "'");
+            default -> null;
         };
-        result.name = source.attribute("name");
+        if (result != null) {
+            result.name = source.attribute("name");
+        }
         return result;
     }
 
@@ -504,13 +630,14 @@ class WorkspaceXml {
                 result.validityperiod.start = child.attribute("start");
                 result.validityperiod.end = child.attribute("end");
             } else {
-                result.sday = day(child);
+                AbstractXmlDay day = day(child);
+                result.sday = day == null ? result.sday : day;
             }
         }
         return result;
     }
 
-    private static AbstractXmlDay day(Element source) {
+    private static @Nullable AbstractXmlDay day(Element source) {
         AbstractXmlDay result = switch (source.tag()) {
             case "fixedDay" -> {
                 XmlFixedDay day = new XmlFixedDay();
@@ -533,7 +660,7 @@ class WorkspaceXml {
             }
             case "specialCalendarDay" -> {
                 XmlSpecialCalendarDay day = new XmlSpecialCalendarDay();
-                day.ev = source.child("event", o -> DayEvent.valueOf(o.text()));
+                day.ev = source.child("event", o -> toEnum(DayEvent.class, o.text()));
                 day.offset = source.child("offset", Element::integer);
                 day.julian = source.flag("julian");
                 yield day;
@@ -543,9 +670,11 @@ class WorkspaceXml {
                 day.date = source.child("date", Element::text);
                 yield day;
             }
-            default -> throw new IllegalArgumentException("Unsupported holiday '" + source.tag() + "'");
+            default -> null;
         };
-        result.weight = source.child("weight", Element::number);
+        if (result != null) {
+            result.weight = source.child("weight", Element::number);
+        }
         return result;
     }
 
@@ -554,20 +683,43 @@ class WorkspaceXml {
                 tag,
                 Map.of(),
                 source.select(Object.class).stream()
-                        .map(o -> Element.of("item", attributes("name", o.getName()), toElement(o.getValue())))
+                        .map(WorkspaceXml::toItem)
+                        .filter(Objects::nonNull)
                         .toList(),
-                "");
+                null);
     }
 
-    private static Element toElement(Object value) {
+    private static @Nullable Element toItem(Information<Object> source) {
+        Map<String, Object> attributes = attributes("name", source.getName());
+        if (source.getValue() instanceof Parameter[] parameters
+                && Arrays.asList(parameters).contains(null)) {
+            return Element.of("item", attributes);
+        }
+        Element value = toElement(source.getValue());
+        return value == null ? null : Element.of("item", attributes, value);
+    }
+
+    /**
+     * @return null for the types that the desktop application doesn't write
+     */
+    private static @Nullable Element toElement(Object value) {
         return switch (value) {
             case Boolean o -> Element.ofValue("boolean", o);
             case Double o -> Element.ofValue("double", o);
             case Integer o -> Element.ofValue("integer", o);
             case String o -> Element.ofValue("string", o);
-            case Enum<?> o -> Element.ofValue("string", o);
+            case Enum<?> o when o.getClass().isEnum() -> Element.ofValue("string", o);
             case int[] o -> Element.of("integers", Element.ofValue("Values", o));
             case double[] o -> Element.of("doubles", Element.ofValue("Values", o));
+            case boolean[] o -> {
+                Element[] items = new Element[o.length];
+                for (int i = 0; i < o.length; i++) {
+                    // the only elements without namespace
+                    items[i] = new Element(
+                            "item", attributes("xmlns:ns2", "ec/tss.core", "xmlns", ""), List.of(), toText(o[i]));
+                }
+                yield Element.of("booleans", items);
+            }
             case String[] o ->
                 Element.of("strings", o.length == 0 ? null : Element.ofValue("items", String.join(" ", o)));
             case InformationSet o -> toElement("subset", o);
@@ -579,6 +731,7 @@ class WorkspaceXml {
                         Element.ofValue("family", o.getFamily()));
             case TsData o -> toElement(o);
             case Ts o -> toElement(o);
+            case TsCollection o -> toElement(o);
             case TsMoniker o -> toElement(o);
             case TsUnit o -> toElement("tsunit", o);
             case TimeSelector o -> toElement(o);
@@ -600,20 +753,12 @@ class WorkspaceXml {
                 Element.of(
                         "params",
                         Arrays.stream(o).map(p -> toElement("coef", p)).toArray(Element[]::new));
-            case Matrix o ->
-                Element.of(
-                        "matrix",
-                        attributes("nrows", o.getRowsCount(), "ncolumns", o.getColumnsCount()),
-                        Element.ofValue("data", o.toArray()));
-            // must not be lost silently
-            default ->
-                throw new IllegalArgumentException(
-                        "Unsupported type of information '" + value.getClass().getSimpleName() + "'");
+            default -> null;
         };
     }
 
-    private static Element toElement(String tag, @Nullable Parameter source) {
-        return source == null || source.getType() == ParameterType.Undefined
+    private static Element toElement(String tag, Parameter source) {
+        return source.getType() == ParameterType.Undefined
                 ? Element.of(tag)
                 : Element.of(tag, attributes("type", source.getType()), Element.ofValue("value", source.getValue()));
     }
@@ -646,24 +791,46 @@ class WorkspaceXml {
     private static Element toElement(Ts source) {
         XmlTs xml = new XmlTs();
         xml.copy(source);
-        boolean data = !source.getData().isEmpty();
         return Element.of(
                 "ts",
                 attributes("name", xml.name, "source", xml.source, "identifier", xml.identifier),
-                // like the series that have not been loaded
-                data ? Element.ofValue("freq", xml.freq) : null,
-                data ? Element.ofValue("firstYear", xml.firstYear) : null,
-                data ? Element.ofValue("firstPeriod", xml.firstPeriod) : null,
-                data && xml.unit != null ? toElement("unit", xml.unit) : null,
-                data ? Element.ofValue("start", xml.start) : null,
-                data ? Element.ofValue("data", xml.data) : null,
-                xml.metaData == null
+                Element.ofValue("freq", xml.freq),
+                Element.ofValue("firstYear", xml.firstYear),
+                Element.ofValue("firstPeriod", xml.firstPeriod),
+                xml.unit == null ? null : toElement("unit", xml.unit),
+                Element.ofValue("start", xml.start),
+                Element.ofValue("data", xml.data),
+                xml.metaData == null ? null : toElement("metaData", xml.metaData));
+    }
+
+    private static Element toElement(TsCollection source) {
+        XmlMetaData metaData = new XmlMetaData();
+        metaData.copy(source.getMeta());
+        return Element.of(
+                "tscollection",
+                attributes(
+                        "name",
+                        source.getName(),
+                        "source",
+                        source.getMoniker().getSource(),
+                        "identifier",
+                        source.getMoniker().getId()),
+                metaData.properties == null ? null : toElement("metadata", metaData),
+                source.getItems().isEmpty()
                         ? null
                         : Element.of(
-                                "metaData",
-                                Arrays.stream(xml.metaData.properties)
-                                        .map(o -> Element.of("property", attributes("name", o.name, "value", o.value)))
+                                "data",
+                                source.getItems().stream()
+                                        .map(WorkspaceXml::toElement)
                                         .toArray(Element[]::new)));
+    }
+
+    private static Element toElement(String tag, XmlMetaData xml) {
+        return Element.of(
+                tag,
+                Arrays.stream(xml.properties)
+                        .map(o -> Element.of("property", attributes("name", o.name, "value", o.value)))
+                        .toArray(Element[]::new));
     }
 
     private static Element toElement(TsData source) {
@@ -694,10 +861,10 @@ class WorkspaceXml {
                 "moniker", Element.ofValue("source", source.getSource()), Element.ofValue("id", source.getId()));
     }
 
-    static Element toElement(@Nullable String group, Map<String, Ts> variables) {
+    static Element toElement(Map<String, Ts> variables) {
         return new Element(
                 "tsVariables",
-                attributes("name", group),
+                Map.of(),
                 variables.entrySet().stream()
                         .map(entry -> {
                             Ts ts = entry.getValue();
@@ -705,11 +872,11 @@ class WorkspaceXml {
                             return Element.of(
                                     dynamic ? "dynamicTsVariable" : "tsVariable",
                                     attributes("name", entry.getKey()),
-                                    ts.getData().isEmpty() ? null : toElement(ts.getData()),
+                                    toElement(ts.getData()),
                                     dynamic ? toElement(ts.getMoniker()) : null);
                         })
                         .toList(),
-                "");
+                null);
     }
 
     static Element toElement(CalendarManager source) {

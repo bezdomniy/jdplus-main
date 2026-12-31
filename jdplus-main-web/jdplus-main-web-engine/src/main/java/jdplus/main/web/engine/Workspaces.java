@@ -22,6 +22,7 @@ import internal.toolkit.base.workspace.file.xml.util.XmlTsVariable;
 import internal.toolkit.base.workspace.file.xml.util.XmlTsVariables;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +122,7 @@ class Workspaces {
         result.put(
                 "items",
                 source.child("items", Element::children, List.<Element>of()).stream()
+                        .filter(o -> o.tag().equals("item"))
                         .map(o -> {
                             Map<String, Object> item = new LinkedHashMap<>();
                             String family = o.child("family", Element::text, ""),
@@ -225,7 +227,7 @@ class Workspaces {
             case "variables" -> {
                 Map<String, Ts> variables = new LinkedHashMap<>();
                 entry.forEach((name, series) -> variables.put((String) name, parseTs(series)));
-                yield WorkspaceXml.toElement(file == null ? null : file.attribute("name"), variables);
+                yield WorkspaceXml.toElement(variables);
             }
             case "batch" -> toElement(writeBatch(entry, file));
             case "spec" ->
@@ -495,6 +497,9 @@ class Workspaces {
 
     private static Map<String, Object> readVariables(String group, XmlTsVariables source, List<String> warnings) {
         Map<String, Object> result = new LinkedHashMap<>();
+        if (source.isEmpty()) {
+            return result;
+        }
         for (XmlNamedObject variable : source.vars) {
             XmlTsData data = variable instanceof XmlDynamicTsVariable o ? o.tsdata : ((XmlTsVariable) variable).tsdata;
             Ts ts = Ts.builder()
@@ -588,8 +593,11 @@ class Workspaces {
         }
     }
 
+    /**
+     * @return a map with the same order as in the desktop application
+     */
     private static Map<String, String> meta(Map<?, ?> source) {
-        Map<String, String> result = new TreeMap<>();
+        Map<String, String> result = new HashMap<>();
         if (source.get("meta") instanceof Map<?, ?> meta) {
             meta.forEach((key, value) -> result.put((String) key, (String) value));
         }
