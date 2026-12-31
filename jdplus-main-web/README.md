@@ -3,6 +3,11 @@
 The user interface of JDemetra+ rebuilt as a web application. Everything runs in the browser: the data never leave the
 computer of the user and no server is needed, except to serve static files.
 
+![Seasonal adjustment of the Belgian industrial production with X-13](docs/screenshot.png)
+
+*X-13 on one of the sample series. To try it: "File" > "Load sample data", select a series, then "Statistical methods" >
+"Seasonal adjustment" > "Single analysis: X-13".*
+
 | Module                   | Description                                                                                              |
 |--------------------------|----------------------------------------------------------------------------------------------------------|
 | `jdplus-main-web-engine` | JSON façade on the JDemetra+ libraries, compiled to WebAssembly by [GraalVM Web Image][1] (experimental) |
