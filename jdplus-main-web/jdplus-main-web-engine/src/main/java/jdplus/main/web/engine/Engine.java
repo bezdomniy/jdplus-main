@@ -104,9 +104,10 @@ public final class Engine {
             case "batch" -> batch(request);
             case "output" -> output(request);
             case "dictionary" -> dictionary(request);
-            case "workspace.index" -> Workspaces.readIndex(object(request, "file"));
+            case "workspace.index" -> Workspaces.readIndex((String) request.get("file"));
             case "workspace.read" ->
-                Workspaces.read((String) request.get("family"), (String) request.get("name"), object(request, "file"));
+                Workspaces.read(
+                        (String) request.get("family"), (String) request.get("name"), (String) request.get("file"));
             case "workspace.write" -> Workspaces.write(request);
             case "workspace.writeIndex" ->
                 Workspaces.writeIndex((String) request.get("name"), (List<?>) request.get("items"));

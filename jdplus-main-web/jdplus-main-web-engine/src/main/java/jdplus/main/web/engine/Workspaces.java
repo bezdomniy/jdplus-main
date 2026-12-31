@@ -16,6 +16,9 @@
  */
 package jdplus.main.web.engine;
 
+import internal.toolkit.base.workspace.file.xml.XmlGenericWorkspace;
+import internal.toolkit.base.workspace.file.xml.XmlGenericWorkspaceItem;
+import internal.toolkit.base.workspace.file.xml.util.XmlCalendars;
 import internal.toolkit.base.workspace.file.xml.util.XmlDynamicTsVariable;
 import internal.toolkit.base.workspace.file.xml.util.XmlNamedObject;
 import internal.toolkit.base.workspace.file.xml.util.XmlTsVariable;
@@ -33,7 +36,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import jdplus.main.web.engine.WorkspaceXml.Element;
 import jdplus.sa.base.api.EstimationPolicyType;
 import jdplus.sa.base.api.SaDefinition;
 import jdplus.sa.base.api.SaEstimation;
@@ -49,18 +51,23 @@ import jdplus.toolkit.base.api.information.InformationSetSerializerEx;
 import jdplus.toolkit.base.api.processing.ProcQuality;
 import jdplus.toolkit.base.api.processing.ProcSpecification;
 import jdplus.toolkit.base.api.timeseries.AbstractTsDocument;
+import jdplus.toolkit.base.api.timeseries.DynamicTsDataSupplier;
+import jdplus.toolkit.base.api.timeseries.StaticTsDataSupplier;
 import jdplus.toolkit.base.api.timeseries.Ts;
 import jdplus.toolkit.base.api.timeseries.TsData;
+import jdplus.toolkit.base.api.timeseries.TsDataSupplier;
 import jdplus.toolkit.base.api.timeseries.TsDomain;
 import jdplus.toolkit.base.api.timeseries.TsInformationType;
 import jdplus.toolkit.base.api.timeseries.TsMoniker;
 import jdplus.toolkit.base.api.timeseries.TsPeriod;
 import jdplus.toolkit.base.api.timeseries.calendars.CalendarManager;
+import jdplus.toolkit.base.api.timeseries.regression.TsDataSuppliers;
 import jdplus.toolkit.base.api.util.MultiLineNameUtil;
 import jdplus.toolkit.base.api.util.Paths;
 import jdplus.toolkit.base.information.TsDocumentMapping;
 import jdplus.toolkit.base.workspace.WorkspaceFamily;
 import jdplus.toolkit.base.workspace.file.spi.FamilyHandler;
+import jdplus.toolkit.base.xml.information.XmlInformationSet;
 import jdplus.toolkit.base.xml.information.XmlTsData;
 import jdplus.tramoseats.base.information.TramoSeatsSpecMapping;
 import jdplus.tramoseats.base.information.TramoSpecMapping;
@@ -77,9 +84,6 @@ import org.jspecify.annotations.Nullable;
  */
 @lombok.experimental.UtilityClass
 class Workspaces {
-
-    private static final String CORE_NAMESPACE = "xmlns=\"ec/tss.core\"",
-            INDEX_NAMESPACE = CORE_NAMESPACE + " xmlns:ns2=\"ec/tss.demetra\"";
 
     private static final String NO_DATA = "the workspace doesn't contain the data of ";
 
@@ -112,32 +116,29 @@ class Workspaces {
     /**
      * @return the name of the workspace and its items; "path" is missing for the unsupported ones
      */
-    static Map<String, Object> readIndex(Map<?, ?> file) {
-        Element source = Element.parse(file);
-        if (!source.tag().equals("demetraGenericWorkspace")) {
-            throw new IllegalArgumentException("This file is not a JDemetra+ workspace");
-        }
+    static Map<String, Object> readIndex(String file) {
+        XmlGenericWorkspace source = WorkspaceXml.INDEX.parse(file);
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("name", source.attribute("name"));
+        result.put("name", source.name);
         result.put(
                 "items",
-                source.child("items", Element::children, List.<Element>of()).stream()
-                        .filter(o -> o.tag().equals("item"))
-                        .map(o -> {
-                            Map<String, Object> item = new LinkedHashMap<>();
-                            String family = o.child("family", Element::text, ""),
-                                    name = o.child("name", Element::text, "");
-                            item.put("family", family);
-                            item.put("name", name);
-                            item.put("file", o.child("file", Element::text, name));
-                            item.put("readOnly", Boolean.TRUE.equals(o.flag("readOnly")));
-                            item.put("comments", o.child("comments", Element::text));
-                            typeOf(family)
-                                    .ifPresent(type ->
-                                            item.put("path", pathOf(type.repository(), (String) item.get("file"))));
-                            return item;
-                        })
-                        .toList());
+                source.items == null
+                        ? List.of()
+                        : Stream.of(source.items).map(Workspaces::readIndexItem).toList());
+        return result;
+    }
+
+    private static Map<String, Object> readIndexItem(XmlGenericWorkspaceItem source) {
+        String family = Objects.requireNonNullElse(source.family, ""),
+                name = Objects.requireNonNullElse(source.name, "");
+        String file = Objects.requireNonNullElse(source.file, name);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("family", family);
+        result.put("name", name);
+        result.put("file", file);
+        result.put("readOnly", source.readOnly);
+        result.put("comments", source.comments);
+        typeOf(family).ifPresent(type -> result.put("path", pathOf(type.repository(), file)));
         return result;
     }
 
@@ -151,47 +152,47 @@ class Workspaces {
     }
 
     static Map<String, Object> writeIndex(String name, List<?> items) {
-        Element root = Element.of(
-                "demetraGenericWorkspace",
-                WorkspaceXml.attributes("name", name),
-                Element.of(
-                        "items",
-                        items.stream()
-                                .map(o -> (Map<?, ?>) o)
-                                .map(o -> Element.of(
-                                        "item",
-                                        WorkspaceXml.attributes("readOnly", Boolean.TRUE.equals(o.get("readOnly"))),
-                                        Element.ofValue("family", o.get("family")),
-                                        Element.ofValue("name", o.get("name")),
-                                        Element.ofValue("file", o.get("file")),
-                                        Element.ofValue("comments", o.get("comments"))))
-                                .toArray(Element[]::new)));
-        return Map.of("xml", root.toXml("ns2:", INDEX_NAMESPACE));
+        XmlGenericWorkspace result = new XmlGenericWorkspace();
+        result.name = name;
+        result.items = items.stream().map(o -> writeIndexItem((Map<?, ?>) o)).toArray(XmlGenericWorkspaceItem[]::new);
+        return Map.of("xml", WorkspaceXml.INDEX.format(result));
+    }
+
+    private static XmlGenericWorkspaceItem writeIndexItem(Map<?, ?> source) {
+        XmlGenericWorkspaceItem result = new XmlGenericWorkspaceItem();
+        result.family = (String) source.get("family");
+        result.name = (String) source.get("name");
+        result.file = (String) source.get("file");
+        result.readOnly = Boolean.TRUE.equals(source.get("readOnly"));
+        result.comments = (String) source.get("comments");
+        return result;
     }
 
     /**
      * @return the kind of item, its content and what can't be used
      */
-    static Map<String, Object> read(String family, String name, Map<?, ?> file) {
+    static Map<String, Object> read(String family, String name, String file) {
         ItemType type = typeOf(family)
                 .orElseThrow(() -> new IllegalArgumentException("unsupported type of item (" + family + ")"));
         List<String> warnings = new ArrayList<>();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("kind", type.kind());
-        result.put("entry", read(type, name, Element.parse(file), warnings));
+        result.put("entry", read(type, name, file, warnings));
         result.put("warnings", warnings);
         return result;
     }
 
-    private static Map<String, Object> read(ItemType type, String name, Element file, List<String> warnings) {
+    private static Map<String, Object> read(ItemType type, String name, String file, List<String> warnings) {
         return switch (type.kind()) {
-            case "calendars" -> readCalendars(WorkspaceXml.calendars(file).create());
-            case "variables" -> readVariables(name, WorkspaceXml.variables(file), warnings);
-            case "batch" -> readBatch(name, WorkspaceXml.informationSet(file).create(), warnings);
+            case "calendars" -> readCalendars(WorkspaceXml.CALENDARS.parse(file).create());
+            case "variables" -> readVariables(name, WorkspaceXml.VARIABLES.parse(file), warnings);
+            case "batch" ->
+                readBatch(name, WorkspaceXml.INFORMATION_SET.parse(file).create(), warnings);
             case "spec" ->
-                readSpecification(type, WorkspaceXml.informationSet(file).create());
+                readSpecification(type, WorkspaceXml.INFORMATION_SET.parse(file).create());
             default ->
-                readDocument(type, name, WorkspaceXml.informationSet(file).create(), warnings);
+                readDocument(
+                        type, name, WorkspaceXml.INFORMATION_SET.parse(file).create(), warnings);
         };
     }
 
@@ -206,38 +207,51 @@ class Workspaces {
                         && (o.method() == null || o.method().name().equals(entry.get("method"))))
                 .findFirst()
                 .orElseThrow();
-        Element file = request.get("file") == null ? null : Element.parse(request.get("file"));
+        String file = (String) request.get("file");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("family", type.family().toString());
         result.put("repository", type.repository());
         if (file == null || !same(Json.parse(Json.write(read(type, name, file, new ArrayList<>()))), entry)) {
-            result.put("xml", write(type, entry, file).toXml("", CORE_NAMESPACE));
+            result.put("xml", write(type, entry, file));
         }
         return result;
     }
 
-    private static Element write(ItemType type, Map<?, ?> entry, @Nullable Element file) {
+    private static String write(ItemType type, Map<?, ?> entry, @Nullable String file) {
         return switch (type.kind()) {
             case "calendars" -> {
                 CalendarManager manager = new CalendarManager();
                 entry.forEach(
                         (name, calendar) -> manager.set((String) name, Contexts.parseCalendar((Map<?, ?>) calendar)));
-                yield WorkspaceXml.toElement(manager);
+                XmlCalendars result = new XmlCalendars();
+                result.copy(manager);
+                yield WorkspaceXml.CALENDARS.format(result);
             }
             case "variables" -> {
-                Map<String, Ts> variables = new LinkedHashMap<>();
-                entry.forEach((name, series) -> variables.put((String) name, parseTs(series)));
-                yield WorkspaceXml.toElement(variables);
+                TsDataSuppliers variables = new TsDataSuppliers();
+                entry.forEach((name, series) -> variables.set((String) name, supplier(parseTs(series))));
+                XmlTsVariables result = new XmlTsVariables();
+                result.copy(variables);
+                yield WorkspaceXml.VARIABLES.format(result);
             }
-            case "batch" -> toElement(writeBatch(entry, file));
+            case "batch" -> format(writeBatch(entry, file));
             case "spec" ->
-                toElement(serializer(type.method()).write(parseSpec(type.method(), entry.get("spec"), null), false));
-            default -> toElement(writeDocument(type.method(), type.method().newDocument(), entry));
+                format(serializer(type.method()).write(parseSpec(type.method(), entry.get("spec"), null), false));
+            default -> format(writeDocument(type.method(), type.method().newDocument(), entry));
         };
     }
 
-    private static Element toElement(InformationSet info) {
-        return WorkspaceXml.toElement("informationSet", info);
+    private static String format(InformationSet info) {
+        XmlInformationSet result = new XmlInformationSet();
+        result.copy(info);
+        return WorkspaceXml.INFORMATION_SET.format(result);
+    }
+
+    private static TsDataSupplier supplier(Ts ts) {
+        TsData data = ts.getData();
+        return ts.getMoniker().isProvided()
+                ? new DynamicTsDataSupplier(ts.getMoniker(), data.isEmpty() ? null : data)
+                : new StaticTsDataSupplier(data);
     }
 
     /**
@@ -359,7 +373,7 @@ class Workspaces {
 
     private static final String ITEMS = "sa*";
 
-    private static InformationSet writeBatch(Map<?, ?> entry, @Nullable Element file) {
+    private static InformationSet writeBatch(Map<?, ?> entry, @Nullable String file) {
         InformationSet result = SaItemsMapping.SERIALIZER_V3.write(
                 SaItems.builder()
                         .meta(meta(entry))
@@ -368,7 +382,7 @@ class Workspaces {
                         .build(),
                 false);
         if (file != null) {
-            copyUnreadItems(WorkspaceXml.informationSet(file).create(), result);
+            copyUnreadItems(WorkspaceXml.INFORMATION_SET.parse(file).create(), result);
         }
         return result;
     }

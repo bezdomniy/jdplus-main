@@ -4,13 +4,6 @@ import { type BatchItem, newId, type Series } from "../model";
 import { type BatchEntry, type DesktopFiles, type DocumentEntry, emptyWorkspace, type IndexItem, type Source, type SpecEntry, type Workspace } from "../store";
 import type { Files } from "./folder";
 
-interface XmlNode {
-  tag: string;
-  attributes?: Record<string, string>;
-  children?: XmlNode[];
-  text?: string;
-}
-
 type ReadResult = { warnings: string[] } & (
   | { kind: "batch"; entry: { items: Omit<BatchItem, "id">[]; meta?: Record<string, string> } }
   | { kind: "spec"; entry: Pick<SpecEntry, "method" | "spec"> }
@@ -33,21 +26,11 @@ const WEB_CONTENT = "Web/workspace.json";
 const decode = (content: Uint8Array) => new TextDecoder().decode(content);
 const encode = (text: string) => new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
 
-function toNode(element: Element): XmlNode {
-  const result: XmlNode = { tag: element.localName };
-  const attributes = [...element.attributes].filter((o) => o.name !== "xmlns" && o.prefix !== "xmlns");
-  if (attributes.length > 0) result.attributes = Object.fromEntries(attributes.map((o) => [o.localName, o.value]));
-  if (element.childElementCount > 0) result.children = [...element.children].map(toNode);
-  else result.text = element.textContent ?? "";
-  return result;
-}
-
-function parseXml(content: Uint8Array): XmlNode {
-  const encoding = /^<\?xml[^>]*\sencoding=["']([^"']+)["']/.exec(decode(content.subarray(0, 200)))?.[1] ?? "UTF-8";
-  // the invalid characters are refused by the desktop application too
-  const document = new DOMParser().parseFromString(new TextDecoder(encoding, { fatal: true }).decode(content), "text/xml");
-  if (document.querySelector("parsererror")) throw new Error("the file is not a valid xml file");
-  return toNode(document.documentElement);
+/** The xml files are read by the engine. */
+function toBase64(content: Uint8Array): string {
+  let result = "";
+  for (let i = 0; i < content.length; i += 0x8000) result += String.fromCharCode(...content.subarray(i, i + 0x8000));
+  return btoa(result);
 }
 
 /** Paths of the files that describe the content of a workspace. */
@@ -68,7 +51,7 @@ export async function readDesktopWorkspace(all: Files, index: string): Promise<{
     if (path === index) files.set(`${base}.xml`, content);
     else if (path.startsWith(`${parent}${base}/`) && !path.split("/").at(-1)!.startsWith(".")) files.set(path.slice(parent.length), content);
   }
-  const { name, items } = await call<{ name: string | null; items: IndexItem[] }>({ op: "workspace.index", file: parseXml(all.get(index)!) });
+  const { name, items } = await call<{ name: string | null; items: IndexItem[] }>({ op: "workspace.index", file: toBase64(all.get(index)!) });
   if (files.size === 1 && items.length > 0) throw new Error(`The folder "${base}" of the workspace is missing`);
 
   const workspace: Workspace = { ...emptyWorkspace(), name: name || base };
@@ -90,7 +73,7 @@ export async function readDesktopWorkspace(all: Files, index: string): Promise<{
     }
     if (item.path in desktop.opened) continue;
     try {
-      const result = await call<ReadResult>({ op: "workspace.read", family: item.family, name: item.name, file: parseXml(content) });
+      const result = await call<ReadResult>({ op: "workspace.read", family: item.family, name: item.name, file: toBase64(content) });
       const common = { id: newId(), name: item.name, file: item.path };
       let read: unknown = result.entry;
       if (result.kind === "spec") {
@@ -174,7 +157,7 @@ export async function writeDesktopWorkspace(workspace: Workspace, previous?: Des
     const current = hash(entry);
     const unchanged = original && previous!.opened[path!] === current;
     const { xml, family = "", repository } = unchanged ? {} : await call<{ xml?: string; family?: string; repository?: string }>({
-      op: "workspace.write", kind, name, entry, file: original && parseXml(original),
+      op: "workspace.write", kind, name, entry, file: original && toBase64(original),
     });
     let target = original && path;
     if (!target) {

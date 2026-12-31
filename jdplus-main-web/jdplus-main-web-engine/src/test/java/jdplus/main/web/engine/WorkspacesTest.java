@@ -20,18 +20,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Stream;
-import javax.xml.parsers.DocumentBuilderFactory;
 import jdplus.sa.base.api.EstimationPolicy;
 import jdplus.sa.base.api.EstimationPolicyType;
 import jdplus.sa.base.api.SaDefinition;
@@ -85,7 +85,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.w3c.dom.Node;
 
 /**
  * The files are written and read by the desktop code, the reference.
@@ -107,41 +106,8 @@ class WorkspacesTest {
                 new WorkspaceItemDescriptor.Attributes(name, false, null));
     }
 
-    /**
-     * Does the same as the browser.
-     */
-    private static Map<String, Object> toNode(org.w3c.dom.Element element) {
-        Map<String, Object> result = new LinkedHashMap<>(), attributes = new LinkedHashMap<>();
-        for (int i = 0; i < element.getAttributes().getLength(); i++) {
-            Node attribute = element.getAttributes().item(i);
-            if (!attribute.getNodeName().startsWith("xmlns")) {
-                attributes.put(attribute.getLocalName(), attribute.getNodeValue());
-            }
-        }
-        List<Object> children = new ArrayList<>();
-        for (Node node = element.getFirstChild(); node != null; node = node.getNextSibling()) {
-            if (node instanceof org.w3c.dom.Element child) {
-                children.add(toNode(child));
-            }
-        }
-        if (element.getLocalName().equals("metaData")) {
-            // the order is not significant
-            children.sort(Comparator.comparing(Object::toString));
-        }
-        result.put("tag", element.getLocalName());
-        result.put("attributes", attributes);
-        if (children.isEmpty()) {
-            result.put("text", element.getTextContent());
-        } else {
-            result.put("children", children);
-        }
-        return result;
-    }
-
-    private static Map<String, Object> parse(Path file) throws Exception {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(true);
-        return toNode(factory.newDocumentBuilder().parse(file.toFile()).getDocumentElement());
+    private static String encode(Path file) throws IOException {
+        return Base64.getEncoder().encodeToString(Files.readAllBytes(file));
     }
 
     private static final String CALENDARS = "Calendars/Calendars.xml";
@@ -153,7 +119,7 @@ class WorkspacesTest {
      */
     private Map<String, Object> read(Path index) throws Exception {
         Path folder = index.resolveSibling(index.getFileName().toString().replace(".xml", ""));
-        Map<String, Object> result = call("op", "workspace.index", "file", parse(index));
+        Map<String, Object> result = call("op", "workspace.index", "file", encode(index));
         List<Map<String, Object>> items = new ArrayList<>(list(result.get("items")));
         if (Files.exists(folder.resolve(CALENDARS))) {
             items.add(new LinkedHashMap<>(
@@ -169,7 +135,7 @@ class WorkspacesTest {
                         "name",
                         item.get("name"),
                         "file",
-                        parse(folder.resolve(path))));
+                        encode(folder.resolve(path))));
                 assertThat(item).as(path).doesNotContainKey("error");
             }
         }
@@ -188,7 +154,7 @@ class WorkspacesTest {
                 "entry",
                 item.get("entry"),
                 "file",
-                file == null ? null : parse(file));
+                file == null ? null : encode(file));
         assertThat(result).doesNotContainKey("error");
         return result;
     }
@@ -641,7 +607,7 @@ class WorkspacesTest {
         }
         assertSameFiles(copy, VERSION2, target.resolve("expected.xml"));
         // comment of an item of the index
-        assertThat(parse(copy).toString()).contains("hello world");
+        assertThat(copy).content().contains("hello world");
         // the links with the data are kept
         try (FileWorkspace a = FileWorkspace.open(VERSION2);
                 FileWorkspace b = FileWorkspace.open(copy)) {
@@ -676,7 +642,7 @@ class WorkspacesTest {
         list(map(item.get("entry")).get("items")).get(2).put("spec", "RSA5");
         Files.writeString(file, (String) write(item, file).get("xml"));
 
-        assertThat(parse(file).toString()).contains("name=other", "unknown");
+        assertThat(file).content().contains("name=\"other\"", "unknown");
         try (FileWorkspace desktop = FileWorkspace.open(index)) {
             SaItems items = (SaItems)
                     desktop.load(item(SaHandlers.SA_MULTI, "SAProcessing-1").getKey());
@@ -757,10 +723,23 @@ class WorkspacesTest {
 
     @Test
     void invalidFiles() {
-        assertThat((String) call("op", "workspace.index", "file", Map.of("tag", "other"))
-                        .get("error"))
-                .contains("not a JDemetra+ workspace");
-        assertThat((String) call("op", "workspace.read", "family", "a@b", "name", "x", "file", Map.of("tag", "other"))
+        for (String content : List.of("", "text", "<other/>", "<informationSet xmlns=\"ec/tss.core\"><item>")) {
+            String file = Base64.getEncoder().encodeToString(content.getBytes(StandardCharsets.UTF_8));
+            assertThat((String) call("op", "workspace.index", "file", file).get("error"))
+                    .contains("not valid");
+            assertThat((String) call(
+                                    "op",
+                                    "workspace.read",
+                                    "family",
+                                    SaHandlers.SA_MULTI.toString(),
+                                    "name",
+                                    "x",
+                                    "file",
+                                    file)
+                            .get("error"))
+                    .contains("not valid");
+        }
+        assertThat((String) call("op", "workspace.read", "family", "a@b", "name", "x", "file", "")
                         .get("error"))
                 .contains("unsupported type of item");
     }

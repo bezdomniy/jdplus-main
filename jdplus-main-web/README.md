@@ -40,8 +40,9 @@ them.
 - Java threads are not available in WebAssembly: the user interface starts up to four engines, each in a Web Worker.
 - The current workspace is saved automatically in the browser (IndexedDB).
 - The workspaces are opened and saved in the format of the desktop application. The browser reads and writes the files;
-  `Workspaces` converts their content. `WorkspaceXml` replaces JAXB, which doesn't work in WebAssembly, with the same xml
-  bindings; `WorkspacesTest` compares the results with what the desktop application reads and writes.
+  `Workspaces` converts their content with JAXB and the xml bindings of the desktop application. The classes used by JAXB
+  must be declared in `reachability-metadata.json`: `WorkspaceXmlTest` fails if one is missing, because the error would
+  only appear in WebAssembly.
 - The user interface keeps the original files (`DesktopFiles` in `store.ts`): an item that has not been modified is
   saved as it was, and so are the items that can't be opened. What only exists in the web application (imported data) is
   in `Web/workspace.json`, in the folder of the workspace.

@@ -21,9 +21,11 @@ import com.oracle.svm.core.annotate.TargetClass;
 import java.util.ServiceLoader;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.logging.Logger;
 
 /**
- * Replacements applied by native-image to the parts of the desktop application that need a running NetBeans platform.
+ * Replacements applied by native-image to the parts of the desktop application that need a running NetBeans platform, and to those that
+ * don't work in WebAssembly.
  */
 final class Substitutions {
 
@@ -66,5 +68,17 @@ final class Target_Exceptions {
     @Substitute
     public static void printStackTrace(Throwable ex) {
         System.err.println(ex);
+    }
+}
+
+/**
+ * JAXB finds the name of the logger in the stack trace, which is empty in WebAssembly.
+ */
+@TargetClass(className = "com.sun.xml.bind.Util")
+final class Target_Util {
+
+    @Substitute
+    public static Logger getClassLogger() {
+        return Logger.getLogger("com.sun.xml.bind");
     }
 }
