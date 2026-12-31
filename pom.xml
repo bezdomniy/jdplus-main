@@ -31,6 +31,7 @@
         <module>jdplus-main-base</module>
         <module>jdplus-main-cli</module>
         <module>jdplus-main-desktop</module>
+        <module>jdplus-main-web</module>
         <module>jdplus-main-bom</module>
         <module>jdplus-main-archetype</module>
     </modules>
@@ -499,7 +500,7 @@
                                 <requireProperty>
                                     <property>project.artifactId</property>
                                     <message>Project artifactId must follow JD3 pattern</message>
-                                    <regex>^(jdplus)-(\w+)(?:-(archetype|base|cli|desktop|bom)(?:-(\w+))?)?$</regex>
+                                    <regex>^(jdplus)-(\w+)(?:-(archetype|base|cli|desktop|bom|web)(?:-(\w+))?)?$</regex>
                                 </requireProperty>
                                 <!-- pomchecker-enforcer-rules -->
                                 <checkMavenCentral>

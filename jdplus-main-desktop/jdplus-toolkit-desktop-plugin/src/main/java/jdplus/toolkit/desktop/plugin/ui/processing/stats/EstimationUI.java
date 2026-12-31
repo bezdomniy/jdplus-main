@@ -4,17 +4,16 @@
  */
 package jdplus.toolkit.desktop.plugin.ui.processing.stats;
 
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.time.LocalDateTime;
+import javax.swing.JComponent;
+import jdplus.toolkit.base.api.timeseries.TsData;
 import jdplus.toolkit.desktop.plugin.interfaces.Disposable;
 import jdplus.toolkit.desktop.plugin.ui.JMarginView;
 import jdplus.toolkit.desktop.plugin.ui.processing.ItemUI;
-import jdplus.toolkit.desktop.plugin.util.Pools;
-import jdplus.toolkit.base.api.timeseries.TsData;
-import java.awt.BorderLayout;
-import java.awt.Component;
-import javax.swing.JComponent;
 import jdplus.toolkit.desktop.plugin.util.Pool;
-
-import java.time.LocalDateTime;
+import jdplus.toolkit.desktop.plugin.util.Pools;
 
 /**
  *
@@ -31,7 +30,11 @@ public class EstimationUI implements ItemUI<EstimationUI.Information> {
             return null;
         }
         final JMarginView view = pool.getOrCreate();
-        view.setData(TsData.concatenate(information.original, information.fcasts), information.lfcasts, information.ufcasts, information.markers);
+        view.setData(
+                TsData.concatenate(information.original, information.fcasts),
+                information.lfcasts,
+                information.ufcasts,
+                information.markers);
         return new JDisposable(view) {
             @Override
             public void dispose() {
@@ -40,6 +43,7 @@ public class EstimationUI implements ItemUI<EstimationUI.Information> {
         };
     }
 
+    @lombok.Getter
     public static class Information {
 
         public Information(TsData o, TsData f, TsData l, TsData u) {
@@ -53,8 +57,8 @@ public class EstimationUI implements ItemUI<EstimationUI.Information> {
             original = o;
             fcasts = f;
             TsData e = ef.multiply(c);
-            lfcasts = f.fastFn(ef, (a,b)->a-b*c);
-            ufcasts = f.fastFn(ef, (a,b)->a+b*c);
+            lfcasts = f.fastFn(ef, (a, b) -> a - b * c);
+            ufcasts = f.fastFn(ef, (a, b) -> a + b * c);
         }
 
         final TsData original, fcasts, lfcasts, ufcasts;
@@ -62,7 +66,7 @@ public class EstimationUI implements ItemUI<EstimationUI.Information> {
         public LocalDateTime[] markers;
     }
 
-    private static abstract class JDisposable extends JComponent implements Disposable {
+    private abstract static class JDisposable extends JComponent implements Disposable {
 
         JDisposable(Component c) {
             setLayout(new BorderLayout());

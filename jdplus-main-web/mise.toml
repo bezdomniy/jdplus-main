@@ -1,0 +1,54 @@
+# Tooling of the web application, see README.md
+
+[settings]
+experimental = true
+
+[tools]
+java = "temurin-21"
+node = "26"
+"aqua:WebAssembly/binaryen" = "134"
+
+# Web Image (native-image --tool:svm-wasm) is only shipped with Oracle GraalVM.
+# It is not exposed as JAVA_HOME: Maven keeps using the JDK declared above.
+[tools."http:oracle-graalvm"]
+version = "25.0.4"
+
+[tools."http:oracle-graalvm".platforms]
+macos-arm64 = { url = "https://download.oracle.com/graalvm/25/archive/graalvm-jdk-25.0.4_macos-aarch64_bin.tar.gz", checksum = "sha256:0b79e23c133facbad2f7aa55a3b76d17bd59d2fa15e2735bb63391ace223fd13" }
+linux-x64 = { url = "https://download.oracle.com/graalvm/25/archive/graalvm-jdk-25.0.4_linux-x64_bin.tar.gz" }
+linux-arm64 = { url = "https://download.oracle.com/graalvm/25/archive/graalvm-jdk-25.0.4_linux-aarch64_bin.tar.gz" }
+
+[tasks."engine:jar"]
+description = "Build and test the Java engine"
+run = "mvn -q -f .. -Pyolo -T1C package dependency:build-classpath -DskipTests -Dmdep.includeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt -pl jdplus-main-web/jdplus-main-web-engine -am"
+
+[tasks."engine:test"]
+description = "Run the tests of the Java engine on the JVM"
+run = "mvn -f .. -Pyolo -T1C test -Dsurefire.failIfNoSpecifiedTests=false -Dtest='jdplus/main/web/engine/*Test' -pl jdplus-main-web/jdplus-main-web-engine -am"
+
+[tasks."engine:wasm"]
+description = "Compile the Java engine to WebAssembly with GraalVM Web Image"
+depends = ["engine:jar"]
+run = "scripts/build-wasm.sh"
+
+[tasks."ui:install"]
+description = "Install the npm packages of the user interface"
+dir = "jdplus-main-web-ui"
+run = "npm ci --no-audit --no-fund"
+
+[tasks."ui:engine"]
+description = "Copy the WebAssembly engine to the user interface"
+run = "mkdir -p jdplus-main-web-ui/public/engine && cp jdplus-main-web-engine/target/wasm/jdplus.js jdplus-main-web-engine/target/wasm/jdplus.js.wasm jdplus-main-web-ui/public/engine/"
+
+[tasks.build]
+description = "Build the web application in jdplus-main-web-ui/dist"
+run = [{ task = "engine:wasm" }, { task = "ui:engine" }, { task = "ui:install" }, "npm --prefix jdplus-main-web-ui run build"]
+
+[tasks.dev]
+description = "Start the development server (the engine must have been built)"
+depends = ["ui:engine"]
+run = "npm --prefix jdplus-main-web-ui run dev"
+
+[tasks.preview]
+description = "Serve the application built by the task 'build'"
+run = "npm --prefix jdplus-main-web-ui run preview"

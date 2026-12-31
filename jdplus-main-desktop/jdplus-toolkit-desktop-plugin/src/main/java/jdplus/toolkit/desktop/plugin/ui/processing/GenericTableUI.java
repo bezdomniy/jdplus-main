@@ -4,22 +4,23 @@
  */
 package jdplus.toolkit.desktop.plugin.ui.processing;
 
-import jdplus.toolkit.desktop.plugin.TsDynamicProvider;
+import java.util.ArrayList;
+import java.util.List;
+import javax.swing.JComponent;
 import jdplus.toolkit.base.api.information.BasicInformationExtractor;
 import jdplus.toolkit.base.api.processing.ProcDocument;
 import jdplus.toolkit.base.api.timeseries.Ts;
 import jdplus.toolkit.base.api.timeseries.TsFactory;
 import jdplus.toolkit.base.api.timeseries.TsInformationType;
 import jdplus.toolkit.base.api.timeseries.TsMoniker;
-import java.util.ArrayList;
-import java.util.List;
-import javax.swing.JComponent;
+import jdplus.toolkit.desktop.plugin.TsDynamicProvider;
 
 /**
  *
  * @author Jean Palate
  * @param <D>
  */
+@lombok.Getter
 public class GenericTableUI<D extends ProcDocument> implements ItemUI<D> {
 
     private final String[] ids;
@@ -49,5 +50,4 @@ public class GenericTableUI<D extends ProcDocument> implements ItemUI<D> {
         }
         return TsViewToolkit.getGrid(items);
     }
-
 }
