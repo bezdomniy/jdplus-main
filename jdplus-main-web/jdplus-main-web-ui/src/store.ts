@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { setContext } from "./engine/engine";
-import type { BatchItem, Holiday, MethodId, Series, SpecRef } from "./model";
+import type { BatchItem, CalendarDefinition, Holiday, MethodId, Series, SpecRef } from "./model";
 import { newId } from "./model";
+import type { Files } from "./io/folder";
 
 export interface Source {
   id: string;
@@ -14,6 +15,8 @@ export interface SpecEntry {
   name: string;
   method: MethodId;
   spec: SpecRef;
+  /** Path in the folder of the desktop workspace, if it has been read or saved there */
+  file?: string;
 }
 
 export interface DocumentEntry {
@@ -22,6 +25,8 @@ export interface DocumentEntry {
   method: MethodId;
   spec: SpecRef;
   series?: Series;
+  meta?: Record<string, string>;
+  file?: string;
 }
 
 export interface BatchEntry {
@@ -31,6 +36,8 @@ export interface BatchEntry {
   spec: SpecRef;
   specName: string;
   items: BatchItem[];
+  meta?: Record<string, string>;
+  file?: string;
 }
 
 export interface Workspace {
@@ -40,8 +47,31 @@ export interface Workspace {
   specs: SpecEntry[];
   documents: DocumentEntry[];
   batches: BatchEntry[];
-  calendars: Record<string, Holiday[]>;
+  calendars: Record<string, CalendarDefinition>;
   variables: Record<string, Record<string, Series>>;
+}
+
+export interface IndexItem {
+  family: string;
+  name: string;
+  file: string;
+  readOnly?: boolean;
+  comments?: string | null;
+  /** Missing if this type of item is not supported */
+  path?: string;
+}
+
+/** Files of the desktop application at the time of the last opening or saving: what is not modified is kept. */
+export interface DesktopFiles {
+  /** Name of the main file (without extension) and of the folder */
+  base: string;
+  name: string;
+  items: IndexItem[];
+  files: Files;
+  /** Items that have been read: hash of the content by path in the folder */
+  opened: Record<string, number>;
+  /** Paths of the groups of variables */
+  variables: Record<string, string>;
 }
 
 /** Tab of the main area. */
@@ -66,6 +96,9 @@ export const emptyWorkspace = (): Workspace => ({
 
 export const store = {
   workspace: emptyWorkspace(),
+  desktop: undefined as DesktopFiles | undefined,
+  /** Folder that contains the files of the workspace */
+  folder: undefined as FileSystemDirectoryHandle | undefined,
   /** Last failure of the automatic save, if any */
   saveError: undefined as string | undefined,
   tabs: [] as Tab[],
@@ -156,7 +189,7 @@ export const newBatchItem = (batch: BatchEntry, series: Series): BatchItem => ({
 
 // ---- persistence: the current workspace is kept in the browser
 
-const DB = "jdemetra", STORE = "workspaces", KEY = "current";
+const DB = "jdemetra", STORE = "workspaces", KEY = "current", DESKTOP_KEY = "desktop", FOLDER_KEY = "folder";
 
 // kept open: there is no time to open it when the page is closing
 let database: IDBDatabase | undefined;
@@ -174,17 +207,28 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function read(db: IDBDatabase): Promise<string | undefined> {
+function read<T>(db: IDBDatabase, key: string): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
-    const request = db.transaction(STORE).objectStore(STORE).get(KEY);
+    const request = db.transaction(STORE).objectStore(STORE).get(key);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
+/** The files are large: they are only written after an opening or a saving */
+let savedDesktop: DesktopFiles | undefined;
+
 function write(db: IDBDatabase) {
   const transaction = db.transaction(STORE, "readwrite");
-  transaction.oncomplete = () => setSaveError(undefined);
+  const { desktop, folder } = store;
+  transaction.oncomplete = () => {
+    savedDesktop = desktop;
+    setSaveError(undefined);
+  };
+  if (desktop !== savedDesktop) {
+    transaction.objectStore(STORE).put(desktop, DESKTOP_KEY);
+    transaction.objectStore(STORE).put(folder, FOLDER_KEY);
+  }
   transaction.onabort = () => setSaveError(transaction.error?.message ?? "transaction aborted");
   transaction.objectStore(STORE).put(JSON.stringify(store.workspace), KEY);
   transaction.commit();
@@ -214,15 +258,18 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && timer !== undefined) save();
 });
 
-export function parseWorkspace(text: string): Workspace {
+function parseWorkspace(text: string): Workspace {
   const result = JSON.parse(text);
-  if (result?.version !== 1 || !Array.isArray(result.documents)) throw new Error("This file is not a JDemetra+ web workspace");
-  return { ...emptyWorkspace(), ...result };
+  // the calendars were lists of holidays in the first version
+  const calendars = Object.fromEntries(Object.entries<CalendarDefinition | Holiday[]>(result.calendars ?? {}).map(([name, o]) => [name, Array.isArray(o) ? { holidays: o } : o]));
+  return { ...emptyWorkspace(), ...result, calendars };
 }
 
-export async function replaceWorkspace(workspace: Workspace) {
+export async function replaceWorkspace(workspace: Workspace, desktop?: DesktopFiles, folder?: FileSystemDirectoryHandle) {
   update((s) => {
     s.workspace = workspace;
+    s.desktop = desktop;
+    s.folder = folder;
     s.tabs = [];
     s.active = null;
     s.selection = [];
@@ -231,6 +278,9 @@ export async function replaceWorkspace(workspace: Workspace) {
 }
 
 export async function restoreWorkspace() {
-  const text = await read(await openDb());
-  if (text) await replaceWorkspace(parseWorkspace(text));
+  const db = await openDb();
+  const text = await read<string>(db, KEY);
+  if (!text) return;
+  savedDesktop = await read<DesktopFiles>(db, DESKTOP_KEY);
+  await replaceWorkspace(parseWorkspace(text), savedDesktop, await read<FileSystemDirectoryHandle>(db, FOLDER_KEY));
 }

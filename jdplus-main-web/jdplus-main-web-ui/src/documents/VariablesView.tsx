@@ -3,6 +3,7 @@ import { TsChart } from "../charts/TsChart";
 import { Split } from "../components/Split";
 import { type Series, periodLabel } from "../model";
 import { updateContext, useStore } from "../store";
+import { NoData } from "./BatchView";
 
 /** Names are used in the references "group.name" of the specifications. */
 const toName = (name: string, used: string[]) => {
@@ -21,7 +22,7 @@ export function VariablesView({ group, dragged }: { group: string; dragged: () =
     ws.variables[group] = { ...ws.variables[group], [name]: { ...o, name } };
   }));
   const selected = current ? variables[current] : undefined;
-  const chart = useMemo(() => (selected ? [selected] : []), [selected]);
+  const chart = useMemo(() => (selected && selected.values.length > 0 ? [selected] : []), [selected]);
 
   return (
     <div className="column" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); add(dragged()); }}>
@@ -33,7 +34,7 @@ export function VariablesView({ group, dragged }: { group: string; dragged: () =
             <tbody>
               {Object.entries(variables).map(([name, o]) => (
                 <tr key={name} className={name === current ? "selected" : undefined} onClick={() => setCurrent(name)}>
-                  <td>{name}</td><td>{group}.{name}</td><td>{periodLabel(o, 0)}</td><td>{periodLabel(o, o.values.length - 1)}</td>
+                  <td>{name}</td><td>{group}.{name}</td>{o.values.length > 0 ? <><td>{periodLabel(o, 0)}</td><td>{periodLabel(o, o.values.length - 1)}</td></> : <td colSpan={2}>No data</td>}
                   <td><button aria-label={`Remove ${name}`} onClick={(event) => {
                     event.stopPropagation();
                     void updateContext((ws) => { const { [name]: _, ...others } = ws.variables[group]; ws.variables[group] = others; });
@@ -44,7 +45,7 @@ export function VariablesView({ group, dragged }: { group: string; dragged: () =
           </table>
           {Object.keys(variables).length === 0 && <div className="message">Drop series here. They must cover the forecasts horizon to be used as regressors.</div>}
         </div>
-        {chart.length > 0 ? <TsChart series={chart} /> : <div className="message">Select a variable</div>}
+        {chart.length > 0 ? <TsChart series={chart} /> : selected ? <NoData /> : <div className="message">Select a variable</div>}
       </Split>
     </div>
   );

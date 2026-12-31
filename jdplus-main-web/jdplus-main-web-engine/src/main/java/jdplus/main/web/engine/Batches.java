@@ -31,6 +31,7 @@ import jdplus.toolkit.base.api.information.formatters.TableFormatter;
 import jdplus.toolkit.base.api.timeseries.Ts;
 import jdplus.toolkit.base.api.timeseries.TsData;
 import jdplus.toolkit.base.api.timeseries.TsDomain;
+import jdplus.toolkit.base.api.timeseries.TsPeriod;
 import jdplus.toolkit.base.api.timeseries.regression.ModellingContext;
 import jdplus.toolkit.base.api.util.Table;
 import org.jspecify.annotations.Nullable;
@@ -89,19 +90,27 @@ class Batches {
     }
 
     /**
+     * @param estimationSpec specification to use instead of the domain specification, except with a refresh policy
      * @param point fully identified model of the previous estimation, only used with a refresh policy
+     * @param previousEnd end of the data of the previous estimation (excluded)
      */
     static Map<String, Object> process(
             Method method,
             SaSpecification domainSpec,
+            @Nullable SaSpecification estimationSpec,
             @Nullable SaSpecification point,
             EstimationPolicyType policy,
-            @Nullable TsDomain frozen,
+            @Nullable TsPeriod previousEnd,
             Ts ts,
             List<?> outputs) {
-        SaSpecification spec = point == null || policy == EstimationPolicyType.None
-                ? domainSpec
-                : refresh(domainSpec, point, policy, frozen);
+        boolean refresh = point != null && policy != EstimationPolicyType.None;
+        SaSpecification spec = refresh
+                ? refresh(
+                        domainSpec,
+                        point,
+                        policy,
+                        frozenSpan(policy, previousEnd, ts.getData().getDomain()))
+                : (estimationSpec == null ? domainSpec : estimationSpec);
         SaDefinition definition = SaDefinition.builder()
                 .ts(ts)
                 .domainSpec(domainSpec)
@@ -115,6 +124,9 @@ class Batches {
                 && estimation.getResults().isValid();
         result.put("valid", valid);
         result.put("spec", domainSpec.display());
+        if (refresh) {
+            result.put("estimation", Workspaces.spec(method, spec, ts.getData().getDomain()));
+        }
         if (!valid) {
             return result;
         }
@@ -147,6 +159,25 @@ class Batches {
         }
         result.put("series", series);
         return result;
+    }
+
+    /**
+     * Same as SaItem#refresh
+     */
+    private static @Nullable TsDomain frozenSpan(
+            EstimationPolicyType policy, @Nullable TsPeriod previousEnd, TsDomain domain) {
+        TsPeriod end = previousEnd == null ? domain.getEndPeriod() : previousEnd;
+        return switch (policy) {
+            case LastOutliers -> {
+                int n = domain.getStartPeriod().until(end) - domain.getAnnualFrequency();
+                yield n > 0 ? TsDomain.of(domain.getStartPeriod(), n) : null;
+            }
+            case Current -> {
+                int n = end.until(domain.getEndPeriod());
+                yield n > 0 ? TsDomain.of(end, n) : null;
+            }
+            default -> null;
+        };
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

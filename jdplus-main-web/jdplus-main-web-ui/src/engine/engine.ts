@@ -1,4 +1,4 @@
-import type { Holiday, Series } from "../model";
+import type { CalendarDefinition, Series } from "../model";
 
 type Request = { op: string } & Record<string, unknown>;
 
@@ -95,7 +95,7 @@ export const call = <T>(request: Request): Promise<T> => leastLoaded().call<T>(r
 /** Engine to which a document is bound. */
 export const acquire = (): Pick<EngineWorker, "call"> => leastLoaded();
 
-export function setContext(calendars: Record<string, Holiday[]>, variables: Record<string, Record<string, Series>>) {
+export function setContext(calendars: Record<string, CalendarDefinition>, variables: Record<string, Record<string, Series>>) {
   context = { op: "context", calendars, variables };
   return Promise.all(workers.map((worker) => worker.call(context!)));
 }

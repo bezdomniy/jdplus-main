@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Dialog } from "../components/Dialog";
 import { Html } from "../components/Html";
 import { Tabs } from "../components/PayloadView";
 import { Split } from "../components/Split";
 import { parallel } from "../engine/engine";
 import { download, seriesRows, toDelimited } from "../io/exporter";
-import { type BatchItem, type BatchRow, METHOD_LABELS, type Series, type SpecRef } from "../model";
+import { type BatchItem, type BatchRow, endOf, METHOD_LABELS, type Series, type SpecRef } from "../model";
 import { type BatchEntry, newBatchItem, store, update, useStore } from "../store";
 import { DocumentView } from "./DocumentView";
 import { MATRIX_TITLES } from "./matrix";
@@ -39,11 +40,12 @@ export function BatchView({ batch, dragged }: { batch: BatchEntry; dragged: () =
   const [last, setLast] = useState<string>();
   const [progress, setProgress] = useState<{ done: number; total: number }>();
   const [policy, setPolicy] = useState("FreeParameters");
+  const [edited, setEdited] = useState<BatchItem>();
   const [outputs, setOutputs] = useState<string[]>(["sa"]);
   const cancelled = useRef(false);
   useEffect(() => () => void (cancelled.current = true), []);
 
-  const targets = () => (selected.size > 1 ? batch.items.filter((o) => selected.has(o.id)) : batch.items);
+  const targets = () => (selected.size > 1 ? batch.items.filter((o) => selected.has(o.id)) : batch.items).filter(hasData);
   const current = batch.items.find((o) => o.id === last);
 
   const run = async (items: BatchItem[], refresh?: string) => {
@@ -52,12 +54,12 @@ export function BatchView({ batch, dragged }: { batch: BatchEntry; dragged: () =
     let done = 0;
     setProgress({ done, total: items.length });
     await parallel(items, async (item, engine) => {
-      const { series, method, spec, row } = item;
+      const { series, method, spec, estimation, row } = item;
       const point = refresh ? row?.point : undefined;
-      const length = refresh === "Current" ? (row as (BatchRow & { length?: number }) | undefined)?.length : refresh === "LastOutliers" ? series.values.length - series.freq : undefined;
-      const result = await engine.call<BatchRow>({ op: "batch", method, spec, series, point, policy: point ? refresh : undefined, frozen: length })
-        .catch((ex: Error): BatchRow => ({ valid: false, spec: "", error: ex.message }));
-      item.row = { ...result, length: series.values.length } as BatchRow;
+      const { estimation: refreshed, ...result } = await engine.call<BatchRow & { estimation?: SpecRef }>({ op: "batch", method, spec, estimation, series, point, policy: point ? refresh : undefined, previousEnd: row?.end })
+        .catch((ex: Error) => ({ valid: false, spec: "", error: ex.message, estimation: undefined }));
+      item.row = { ...result, end: endOf(series) };
+      if (refreshed) Object.assign(item, { estimation: refreshed, policy: refresh });
       setProgress({ done: ++done, total: items.length });
       update(() => {});
     }, () => cancelled.current);
@@ -80,7 +82,7 @@ export function BatchView({ batch, dragged }: { batch: BatchEntry; dragged: () =
   };
 
   const setSpec = (spec: SpecRef, specName: string) => update(() => {
-    if (selected.size > 0) targetsOfSelection().forEach((item) => Object.assign(item, { spec, specName, method: batch.method, row: undefined }));
+    if (selected.size > 0) targetsOfSelection().forEach((item) => Object.assign(item, { spec, specName, method: batch.method, estimation: undefined, policy: undefined, row: undefined }));
     else Object.assign(batch, { spec, specName });
   });
   const targetsOfSelection = () => batch.items.filter((o) => selected.has(o.id));
@@ -122,30 +124,35 @@ export function BatchView({ batch, dragged }: { batch: BatchEntry; dragged: () =
   const table = (
     <div className="scroll" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); add(dragged()); }}>
       <table className="list">
-        <thead><tr><th>Series</th><th>Method</th><th>Specification</th><th>Status</th><th>Quality</th><th>Warnings</th></tr></thead>
+        <thead><tr><th>Series</th><th>Method</th><th>Specification</th><th>Status</th><th>Quality</th><th>Priority</th><th>Warnings</th><th>Comments</th></tr></thead>
         <tbody>
           {batch.items.map((item) => (
             <tr key={item.id} className={selected.has(item.id) ? "selected" : undefined} onClick={(event) => select(item, event)}>
               <td>{item.series.name}</td>
               <td>{METHOD_LABELS[item.method]}</td>
               <td>{item.specName}</td>
-              <td>{!item.row ? "Unprocessed" : item.row.valid ? "Valid" : <span className="error" title={item.row.error}>Failed</span>}</td>
-              <td>{item.row?.quality && <Quality name={item.row.quality} />}</td>
+              <td>{!hasData(item) ? "No data" : !item.row ? "Unprocessed" : item.row.valid ? "Valid" : <span className="error" title={item.row.error}>Failed</span>}</td>
+              <td>{item.row?.quality && item.row.quality !== "Undefined" && <Quality name={item.row.quality} />}</td>
+              <td>{item.priority || ""}</td>
               <td>{item.row?.warnings?.join("; ")}</td>
+              <td className="comment" title={item.meta?.comment}>
+                <button aria-label={`Edit the comments of ${item.series.name}`} title="Edit" onClick={(event) => { event.stopPropagation(); setEdited(item); }}>✎</button>{item.meta?.comment}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
       {batch.items.length === 0 && <div className="message">Drop series here, or select them in the providers and use “Add selection”</div>}
+      {edited && <CommentDialog item={edited} onClose={() => setEdited(undefined)} />}
     </div>
   );
 
   const processing = (
     <Split vertical ratio={0.4}>
       {table}
-      {current
-        ? <DocumentView key={current.id} method={current.method} spec={current.spec} series={current.series} title={current.series.name}
-            onSpecChange={(state, name) => { update(() => void Object.assign(current, { spec: state, specName: name })); void run([current]); }} />
+      {current && !hasData(current) ? <NoData /> : current
+        ? <DocumentView key={current.id} method={current.method} spec={current.estimation ?? current.spec} series={current.series} title={current.series.name}
+            onSpecChange={(state, name) => { update(() => void Object.assign(current, { spec: state, specName: name, estimation: undefined, policy: undefined })); void run([current]); }} />
         : <div className="message">Select a series to see its results</div>}
     </Split>
   );
@@ -171,6 +178,33 @@ export function BatchView({ batch, dragged }: { batch: BatchEntry; dragged: () =
       </div>
       <Tabs tabs={{ Processing: processing, Summary: <Summary items={batch.items} />, Matrix: <Matrix items={batch.items} name={batch.name} /> }} />
     </div>
+  );
+}
+
+const hasData = (item: BatchItem) => item.series.values.length > 0;
+
+/** The workspaces of the desktop application may only contain the links with the data. */
+export function NoData() {
+  return <div className="message">The workspace doesn’t contain the data of this series: use “Refresh data from files…” in the File menu</div>;
+}
+
+function CommentDialog({ item, onClose }: { item: BatchItem; onClose: () => void }) {
+  const [comment, setComment] = useState(item.meta?.comment ?? "");
+  const [priority, setPriority] = useState(item.priority ?? 0);
+  return (
+    <Dialog title={item.series.name} onClose={onClose}>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        const { comment: _, ...others } = item.meta ?? {};
+        const meta = comment ? { ...others, comment } : others;
+        update(() => Object.assign(item, { priority: priority || undefined, meta: Object.keys(meta).length > 0 ? meta : undefined }));
+        onClose();
+      }}>
+        <label>Comments<textarea autoFocus rows={6} value={comment} onChange={(event) => setComment(event.target.value)} /></label>
+        <label>Priority <input type="number" min={0} max={10} step={1} value={priority} onChange={(event) => setPriority(Math.trunc(Number(event.target.value)))} /></label>
+        <div className="buttons"><button className="primary">OK</button><button type="button" onClick={onClose}>Cancel</button></div>
+      </form>
+    </Dialog>
   );
 }
 

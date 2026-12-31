@@ -8,6 +8,10 @@ export interface Series {
   /** Range of the actual data, when the series contains backcasts or forecasts. */
   beg?: number;
   end?: number;
+  /** What the desktop application needs to find the series again, or what it has saved with it */
+  origin?: { name?: string; source?: string; id?: string; meta?: Record<string, string> };
+  /** Position of the series in an imported file */
+  key?: string;
 }
 
 export interface XY {
@@ -88,7 +92,7 @@ export interface DocumentInfo {
 }
 
 export interface Holiday {
-  type: "fixed" | "easter" | "weekday" | "single";
+  type: "fixed" | "easter" | "weekday" | "single" | "event";
   month?: number;
   day?: number;
   offset?: number;
@@ -96,10 +100,29 @@ export interface Holiday {
   place?: number;
   weekday?: number;
   date?: string;
+  event?: string;
   weight?: number;
   start?: string;
   end?: string;
 }
+
+export interface NationalCalendar {
+  holidays: Holiday[];
+  /** false: the regression variables are not corrected for their long term mean */
+  mean?: boolean;
+}
+
+/** The first calendar is used until the date, then the second one. */
+export interface ChainedCalendar {
+  chained: [string, string];
+  date: string;
+}
+
+export interface CompositeCalendar {
+  composite: { calendar: string; weight: number }[];
+}
+
+export type CalendarDefinition = NationalCalendar | ChainedCalendar | CompositeCalendar;
 
 export interface BatchRow {
   valid: boolean;
@@ -109,6 +132,8 @@ export interface BatchRow {
   diagnostics?: { category: string; name: string; value: number | null; quality: string }[];
   matrix?: Record<string, string[]>;
   point?: SpecRef;
+  /** End of the processed data (excluded), in number of periods since year 0 */
+  end?: number;
   series?: Series[];
   error?: string;
 }
@@ -119,6 +144,15 @@ export interface BatchItem {
   method: MethodId;
   spec: SpecRef;
   specName: string;
+  /** Specification used instead of `spec`, for the refreshed items */
+  estimation?: SpecRef;
+  /** Refresh policy that has produced `estimation` */
+  policy?: string;
+  /** Name in the desktop application, if it is not the name of the series */
+  name?: string;
+  priority?: number;
+  /** Other properties, including "comment" */
+  meta?: Record<string, string>;
   row?: BatchRow;
 }
 
@@ -137,6 +171,9 @@ export function periodLabel(series: Series, index: number): string {
   const year = Math.floor(id / series.freq);
   return series.freq === 1 ? String(year) : `${periodName(series.freq, id - year * series.freq)} ${year}`;
 }
+
+/** End of the series (excluded), in number of periods since year 0. */
+export const endOf = (series: Series) => series.year * series.freq + series.pos + series.values.length;
 
 /** Decimal year of the start of a period. */
 export const timeOf = (series: Series, index: number) => (series.year * series.freq + series.pos + index) / series.freq;

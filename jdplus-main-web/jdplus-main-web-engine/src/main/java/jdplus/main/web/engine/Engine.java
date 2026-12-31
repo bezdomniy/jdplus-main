@@ -104,6 +104,12 @@ public final class Engine {
             case "batch" -> batch(request);
             case "output" -> output(request);
             case "dictionary" -> dictionary(request);
+            case "workspace.index" -> Workspaces.readIndex(object(request, "file"));
+            case "workspace.read" ->
+                Workspaces.read((String) request.get("family"), (String) request.get("name"), object(request, "file"));
+            case "workspace.write" -> Workspaces.write(request);
+            case "workspace.writeIndex" ->
+                Workspaces.writeIndex((String) request.get("name"), (List<?>) request.get("items"));
             default -> throw new IllegalArgumentException("Unknown operation '" + op + "'");
         };
     }
@@ -235,21 +241,25 @@ public final class Engine {
                 ? null
                 : (SaSpecification)
                         parseSpec(method, request.get("point"), ts.getData().getDomain());
+        SaSpecification estimation = request.get("estimation") == null
+                ? null
+                : (SaSpecification) parseSpec(
+                        method, request.get("estimation"), ts.getData().getDomain());
         EstimationPolicyType policy = request.get("policy") instanceof String name
                 ? EstimationPolicyType.valueOf(name)
                 : EstimationPolicyType.None;
-        TsDomain frozen = null;
-        if (request.get("frozen") instanceof Number n) {
-            frozen = ts.getData()
-                    .getDomain()
-                    .range(0, Math.min(n.intValue(), ts.getData().length()));
-        }
+        TsPeriod previousEnd = request.get("previousEnd") instanceof Number n
+                ? ts.getData()
+                        .getStart()
+                        .plus(n.intValue() - Workspaces.index(ts.getData().getStart()))
+                : null;
         return Batches.process(
                 method,
                 spec,
+                estimation,
                 point,
                 policy,
-                frozen,
+                previousEnd,
                 ts,
                 request.get("outputs") instanceof List<?> outputs ? outputs : List.of());
     }
@@ -295,7 +305,7 @@ public final class Engine {
     /**
      * @param source name of a default specification or saved state
      */
-    private static ProcSpecification parseSpec(Method method, @Nullable Object source, @Nullable TsDomain domain) {
+    static ProcSpecification parseSpec(Method method, @Nullable Object source, @Nullable TsDomain domain) {
         return source instanceof Map<?, ?> state
                 ? method.read(InformationSets.load(state), domain)
                 : method.specification((String) source);

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { applyTheme, currentTheme } from "./charts/theme";
 import { MenuBar, type MenuItem } from "./components/MenuBar";
+import { Dialog } from "./components/Dialog";
 import { Split } from "./components/Split";
 import { Tree, type TreeNode } from "./components/Tree";
-import { BatchView } from "./documents/BatchView";
+import { BatchView, NoData } from "./documents/BatchView";
 import { CalendarView } from "./documents/CalendarView";
 import { DocumentView } from "./documents/DocumentView";
 import { SpecView } from "./documents/SpecView";
@@ -11,12 +12,17 @@ import { defaultSpec, SpecSelect } from "./documents/SpecSelect";
 import { TOOLS, ToolView } from "./documents/ToolView";
 import { VariablesView } from "./documents/VariablesView";
 import { engineReady } from "./engine/engine";
+import { findIndexes, readDesktopWorkspace } from "./io/desktop";
 import { download } from "./io/exporter";
+import { type Files, foldersSupported, pickFolder, readFiles } from "./io/folder";
 import { importFile, sampleSource } from "./io/importer";
-import { METHOD_LABELS, type MethodId, newId, type Series } from "./model";
+import { linkedFiles, refreshSeries } from "./io/links";
+import { saveToFolder, toZip } from "./io/save";
+import { unzip } from "./io/zip";
+import { type CalendarDefinition, METHOD_LABELS, type MethodId, newId, type Series } from "./model";
 import {
-  closeTab, closeTabsOf, type DocumentEntry, emptyWorkspace, newBatch, newDocument, openTab, parseWorkspace, replaceWorkspace,
-  restoreWorkspace, type SpecEntry, store, type Tab, uniqueName, update, updateContext, useStore,
+  closeTab, closeTabsOf, type DocumentEntry, emptyWorkspace, newBatch, newDocument, openTab, replaceWorkspace,
+  restoreWorkspace, type Source, type SpecEntry, store, type Tab, uniqueName, update, updateContext, useStore,
 } from "./store";
 
 /** Series being dragged: the drag-and-drop never leaves the application */
@@ -26,12 +32,16 @@ const dragged = () => draggedSeries;
 const METHODS = Object.keys(METHOD_LABELS) as MethodId[];
 
 export function App() {
-  const { workspace, tabs, active, selection, saveError } = useStore();
+  const { workspace, tabs, active, selection, saveError, folder } = useStore();
   const [status, setStatus] = useState("Loading the engine…");
+  const [task, setTask] = useState<string>();
   const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const [choice, setChoice] = useState<{ names: string[]; onChoose: (name: string) => void }>();
   const [restored, setRestored] = useState(false);
   const dataInput = useRef<HTMLInputElement>(null);
   const workspaceInput = useRef<HTMLInputElement>(null);
+  const refreshInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     restoreWorkspace().catch((ex: Error) => setError(`The previous workspace could not be restored: ${ex.message}`)).finally(() => setRestored(true));
@@ -49,11 +59,102 @@ export function App() {
     }
   };
 
-  const openWorkspace = async (file: File) => {
+  /** Displays the failures. */
+  const run = async (label: string, action: () => Promise<void>) => {
+    setError(undefined);
+    setNotice(undefined);
+    setTask(`${label}…`);
     try {
-      await replaceWorkspace(parseWorkspace(await file.text()));
+      await action();
     } catch (ex) {
-      setError(`${file.name}: ${(ex as Error).message}`);
+      setError((ex as Error).message);
+    } finally {
+      setTask(undefined);
+    }
+  };
+
+  const canReplace = () => {
+    const { sources, specs, documents, batches, calendars, variables } = store.workspace;
+    const empty = [sources, specs, documents, batches, Object.keys(calendars), Object.keys(variables)].every((o) => o.length === 0);
+    return empty || confirm("Close the current workspace? Save it first to keep it.");
+  };
+
+  const openDesktop = async (files: Files, read: (index: string) => Promise<{ files: Files; folder?: FileSystemDirectoryHandle }>, missing: string) => {
+    const open = async (index: string) => {
+      const source = await read(index);
+      const { workspace, desktop, warnings } = await readDesktopWorkspace(source.files, index);
+      if (!canReplace()) return;
+      await replaceWorkspace(workspace, desktop, source.folder);
+      if (warnings.length > 0) setError(`${workspace.name} is open, but some items need your attention:\n${warnings.join("\n")}`);
+    };
+    const indexes = findIndexes(files);
+    if (indexes.length === 0) throw new Error(missing);
+    if (indexes.length === 1) await open(indexes[0]);
+    else setChoice({ names: indexes.sort(), onChoose: (index) => void run("Opening the workspace", () => open(index)) });
+  };
+
+  const openFile = (file: File) => run("Opening the workspace", async () => {
+    try {
+      const files = await unzip(file);
+      await openDesktop(files, async () => ({ files }), "This zip file doesn't contain a workspace: it must contain its xml file and the folder of same name");
+    } catch (ex) {
+      throw new Error(`${file.name}: ${(ex as Error).message}`);
+    }
+  });
+
+  const openFolder = () => run("Opening the workspace", async () => {
+    const folder = await pickFolder("read");
+    if (!folder) return;
+    await openDesktop(
+      await readFiles(folder, (path) => /\.xml$/i.test(path), false),
+      async (index) => {
+        const base = index.slice(0, -".xml".length);
+        const handle = await folder.getDirectoryHandle(base).catch(() => undefined);
+        const files = await readFiles(folder, (path) => path === index, false);
+        return { files: handle ? await readFiles(handle, (path) => !/\.bak$/i.test(path), true, `${base}/`, files) : files, folder };
+      },
+      `There is no workspace in the folder ${folder.name}: select the folder that contains the xml file of the workspace`,
+    );
+  });
+
+  const saveZip = () => run("Saving the workspace", async () => {
+    const { name, content } = await toZip();
+    download(name, content, "application/zip");
+  });
+
+  const saveWorkspace = () => (foldersSupported ? run("Saving the workspace", async () => {
+    const target = store.folder ?? (await pickFolder("readwrite"));
+    if (!target) return;
+    const saved = await saveToFolder(target, (files) =>
+      confirm(`These files have been modified by another application since the workspace has been opened here:\n\n${files.join("\n")}\n\nReplace them? Their content will be kept in files with the extension .bak`));
+    if (saved) setNotice(`${store.workspace.name} is saved in the folder ${target.name}`);
+  }) : saveZip());
+
+  const refreshData = (files: File[]) => run("Reading the files", async () => {
+    const sources: Source[] = [];
+    for (const file of files) sources.push(await importFile(file));
+    let result!: ReturnType<typeof refreshSeries>;
+    await updateContext((ws) => {
+      result = refreshSeries(ws, sources);
+      // the new data must not be mixed with the previous ones
+      ws.sources = ws.sources.map((o) => { const source = sources.find((x) => x.name === o.name); return source ? { ...source, id: o.id } : o; });
+    });
+    update((s) => void (s.selection = []));
+    const { count, missing, otherFiles } = result;
+    setNotice(`${count} series updated${count > 0 ? ": the models of the multi-processings are estimated again with “Run” or “Refresh”" : ""}`);
+    const problems = [
+      ...(missing.length > 0 ? ["These series have not been found in the files:", ...missing.slice(0, 10), ...(missing.length > 10 ? [`and ${missing.length - 10} others`] : [])] : []),
+      ...(otherFiles.length > 0 ? [`Other files are used by the workspace: ${otherFiles.join(", ")}`] : []),
+    ];
+    if (problems.length > 0) setError(problems.join("\n"));
+  });
+
+  const selectDataFiles = () => {
+    const files = linkedFiles(store.workspace);
+    if (files.length === 0) setError("The series of this workspace are not linked with files");
+    else {
+      setNotice(`Select the current version of: ${files.join(", ")}`);
+      refreshInput.current!.click();
     }
   };
 
@@ -66,10 +167,10 @@ export function App() {
     openTab({ kind: "spec", title: entry.name, ref: entry.id });
   };
 
-  const newCalendar = () => {
+  const newCalendar = (definition: CalendarDefinition) => {
     const name = prompt("Name of the calendar", uniqueName("Calendar_", Object.keys(workspace.calendars)));
     if (!name || name in workspace.calendars) return;
-    void updateContext((ws) => void (ws.calendars[name] = [])).then(() => openTab({ kind: "calendar", title: name, ref: name }));
+    void updateContext((ws) => void (ws.calendars[name] = definition)).then(() => openTab({ kind: "calendar", title: name, ref: name }));
   };
 
   const newVariables = () => {
@@ -80,10 +181,13 @@ export function App() {
 
   const menus: MenuItem[] = [
     { label: "File", items: [
-      { label: "New workspace", action: () => confirm("Close the current workspace? Save it first to keep it.") && void replaceWorkspace(emptyWorkspace()) },
-      { label: "Open workspace…", action: () => workspaceInput.current!.click() },
-      { label: "Save workspace as file", action: () => download(`${workspace.name}.jdws.json`, JSON.stringify(workspace), "application/json") },
+      { label: "New workspace", action: () => canReplace() && void replaceWorkspace(emptyWorkspace()) },
+      ...(foldersSupported ? [{ label: "Open workspace folder…", action: () => void openFolder() }] : []),
+      { label: "Open workspace file (.zip)…", action: () => workspaceInput.current!.click() },
+      { label: !foldersSupported ? "Save workspace as zip" : folder ? `Save workspace in ${folder.name}` : "Save workspace in a folder…", action: () => void saveWorkspace() },
+      ...(foldersSupported ? [{ label: "Save a copy as zip", action: () => void saveZip() }] : []),
       { label: "Import data…", action: () => dataInput.current!.click() },
+      { label: "Refresh data from files…", action: selectDataFiles },
       { label: "Load sample data", action: () => update((s) => void s.workspace.sources.push(sampleSource())) },
     ] },
     { label: "Statistical methods", items: [
@@ -100,7 +204,11 @@ export function App() {
       ] },
       { label: "Anomaly detection", items: [tool("checklast"), tool("outliers")] },
       { label: "New specification", items: METHODS.map((method) => ({ label: METHOD_LABELS[method], action: () => newSpec(method) })) },
-      { label: "New calendar…", action: newCalendar },
+      { label: "New calendar", items: [
+        { label: "National calendar…", action: () => newCalendar({ holidays: [] }) },
+        { label: "Chained calendar…", action: () => newCalendar({ chained: ["", ""], date: "2000-01-01" }) },
+        { label: "Composite calendar…", action: () => newCalendar({ composite: [] }) },
+      ] },
       { label: "New variables…", action: newVariables },
     ] },
     { label: "Tools", items: [
@@ -122,9 +230,16 @@ export function App() {
       }}>
       <header><b className="brand">JDemetra+</b><MenuBar menus={menus} /></header>
       <input ref={dataInput} type="file" hidden multiple accept=".csv,.txt,.tsv,.xlsx,.xml" aria-label="Import data" onChange={(event) => { void importFiles([...event.target.files!]); event.target.value = ""; }} />
-      <input ref={workspaceInput} type="file" hidden accept=".json" aria-label="Open workspace" onChange={(event) => { if (event.target.files![0]) void openWorkspace(event.target.files![0]); event.target.value = ""; }} />
+      <input ref={workspaceInput} type="file" hidden accept=".zip" aria-label="Open workspace" onChange={(event) => { if (event.target.files![0]) void openFile(event.target.files![0]); event.target.value = ""; }} />
+      <input ref={refreshInput} type="file" hidden multiple accept=".csv,.txt,.tsv,.xlsx,.xml" aria-label="Refresh data" onChange={(event) => { void refreshData([...event.target.files!]); event.target.value = ""; }} />
+      {choice && (
+        <Dialog title="Select a workspace" onClose={() => setChoice(undefined)}>
+          <div className="choices">{choice.names.map((name) => <button key={name} onClick={() => { setChoice(undefined); choice.onChoose(name); }}>{name.replace(/\.xml$/i, "")}</button>)}</div>
+        </Dialog>
+      )}
+      {notice && <div className="banner notice" role="status">{notice}<button aria-label="Dismiss notice" onClick={() => setNotice(undefined)}>✕</button></div>}
       {error && <div className="banner" role="alert">{error}<button aria-label="Dismiss" onClick={() => setError(undefined)}>✕</button></div>}
-      {saveError && <div className="banner" role="alert">The workspace is not saved in the browser ({saveError}): save it as a file to keep it.</div>}
+      {saveError && <div className="banner" role="alert">The workspace is not saved in the browser ({saveError}): save it in a file to keep it.</div>}
       <main>
         <Split ratio={0.18}>
           <Split vertical>
@@ -145,13 +260,14 @@ export function App() {
             {tabs.length === 0 && (
               <div className="message welcome">
                 <p>Import data (or load the samples from the File menu), then drag a series to a document.</p>
+                <p>The workspaces of the desktop application can be opened {foldersSupported && "from their folder, or "}from a zip file with their xml file and the folder of same name.</p>
                 <p>The files are processed in your browser: nothing is sent to a server.</p>
               </div>
             )}
           </div>
         </Split>
       </main>
-      <footer><span>{status}</span><span className="spacer" /><span>{selection.length > 0 && `${selection.length} series selected`}</span></footer>
+      <footer><span>{task ?? status}</span><span className="spacer" /><span>{selection.length > 0 && `${selection.length} series selected`}</span></footer>
     </div>
   );
 }
@@ -190,7 +306,7 @@ function DocumentTab({ entry }: { entry: DocumentEntry }) {
         <SpecSelect method={entry.method} value={entry.spec} onChange={(spec) => update(() => void (entry.spec = spec))} />
         <button onClick={() => update((s) => void s.workspace.specs.push({ id: newId(), name: uniqueName("Spec-", s.workspace.specs.map((o) => o.name)), method: entry.method, spec: entry.spec }))}>Save specification</button>
       </div>
-      {entry.series
+      {entry.series && entry.series.values.length === 0 ? <NoData /> : entry.series
         ? <DocumentView method={entry.method} spec={entry.spec} series={entry.series} title={entry.name} onSpecChange={(state) => update(() => void (entry.spec = state))} />
         : <div className="message">Drop a series here</div>}
     </div>

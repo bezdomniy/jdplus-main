@@ -99,6 +99,14 @@ enum Method {
         return (AbstractTsDocument<ProcSpecification, ?>) factory.get();
     }
 
+    static Method of(ProcSpecification spec) {
+        return Arrays.stream(values())
+                .filter(method -> method.specifications[0].getClass().isInstance(spec))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unsupported method '" + spec.getAlgorithmDescriptor().getName() + "'"));
+    }
+
     List<String> specificationNames() {
         return Arrays.stream(specifications).map(ProcSpecification::display).toList();
     }

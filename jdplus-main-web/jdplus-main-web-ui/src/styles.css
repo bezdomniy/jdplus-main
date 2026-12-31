@@ -18,7 +18,7 @@ body { font: 13px/1.45 system-ui, sans-serif; color: var(--text-primary); backgr
 [hidden] { display: none !important; }
 h2 { font-size: 12px; font-weight: 600; margin: 0; padding: 5px 8px; display: flex; justify-content: space-between; align-items: center; background: var(--surface-2); border-bottom: 1px solid var(--border); }
 
-button, select, input { font: inherit; color: inherit; }
+button, select, input, textarea { font: inherit; color: inherit; }
 button, select, input:not([type="checkbox"]) { background: var(--surface-1); border: 1px solid var(--border); border-radius: 4px; padding: 2px 7px; min-height: 24px; }
 button { cursor: pointer; }
 button:hover:not(:disabled) { background: var(--selection); }
@@ -33,7 +33,8 @@ header { display: flex; align-items: center; gap: 10px; padding: 0 10px; backgro
 .brand { color: var(--accent); }
 main { flex: 1; min-height: 0; padding: 4px; }
 footer { display: flex; padding: 2px 10px; font-size: 12px; color: var(--text-secondary); background: var(--surface-1); border-top: 1px solid var(--border); }
-.banner { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 10px; color: var(--danger); background: var(--surface-1); border-bottom: 1px solid var(--danger); }
+.banner { white-space: pre-line; max-height: 30%; overflow: auto; flex: none; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 10px; color: var(--danger); background: var(--surface-1); border-bottom: 1px solid var(--danger); }
+.banner.notice { color: var(--text-primary); border-color: var(--border); }
 .spacer { flex: 1; }
 .error { color: var(--danger); }
 .hint { color: var(--text-secondary); padding: 4px 8px; margin: 0; }
@@ -144,3 +145,12 @@ iframe.html { border: 0; width: 100%; height: 100%; flex: 1; background: var(--s
 .heatmap-point { position: absolute; width: 14px; height: 14px; margin: 0 0 -7px -7px; border: 2px solid #fff; outline: 2px solid #191919; border-radius: 50%; pointer-events: none; }
 .heatmap-y { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; padding-right: 8px; font-size: 12px; }
 .heatmap-x { grid-column: 2; display: flex; justify-content: space-between; padding-top: 6px; font-size: 12px; }
+
+dialog { min-width: 320px; max-width: 80vw; padding: 0; color: inherit; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px #0003; }
+dialog::backdrop { background: #0005; }
+dialog form, .choices { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+dialog textarea { display: block; width: 100%; margin-top: 4px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 4px; }
+.buttons { display: flex; gap: 8px; }
+.list td.comment { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.comment button { border: 0; background: none; padding: 0 5px; min-height: 0; }
+.field-row { margin: 0; padding: 6px 10px; }

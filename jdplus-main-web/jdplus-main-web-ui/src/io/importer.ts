@@ -1,6 +1,7 @@
 import type { Series } from "../model";
 import { newId } from "../model";
 import type { Source } from "../store";
+import { sheetKey, sheetOrigin, textKey, xmlKey, xmlOrigin } from "./links";
 import samples from "./samples.json";
 
 type Cell = string | number | boolean | Date | null | undefined;
@@ -14,13 +15,18 @@ export async function importFile(file: File): Promise<Source> {
   if (extension === "xlsx") {
     const { default: readSheets } = await import("read-excel-file/browser");
     for (const { sheet, data } of await readSheets(file)) {
-      const series = parseTable(data as Cell[][]);
+      const series = parseTable(data as Cell[][]).map(({ column: _, header, ...o }): Series => ({
+        ...o,
+        // the desktop application also gives names to the columns without header, but not the same ones
+        ...(header && { key: sheetKey(file.name, sheet, header), origin: sheetOrigin(file.name, sheet, header) }),
+      }));
       if (series.length > 0) source.collections.push({ name: sheet, series });
     }
   } else if (extension === "xml") {
-    source.collections = parseXml(await file.text());
+    source.collections = parseXml(await file.text(), file.name);
   } else {
-    source.collections = [{ name: file.name, series: parseTable(parseDelimited(await file.text())) }];
+    const series = parseTable(parseDelimited(await file.text())).map(({ column, header: _, ...o }): Series => ({ ...o, key: textKey(file.name, column) }));
+    source.collections = [{ name: file.name, series }];
   }
   if (source.collections.every((o) => o.series.length === 0)) {
     throw new Error(`No time series found in ${file.name}: the first column (or row) must contain dates`);
@@ -85,8 +91,11 @@ function parseNumber(cell: Cell): number | null {
   return Number.isFinite(result) ? result : null;
 }
 
+/** Series with its position and its title in the table */
+type Column = Series & { column: number; header: string };
+
 /** Series in columns (dates in the first column) or in rows (dates in the first row). */
-export function parseTable(rows: Cell[][]): Series[] {
+export function parseTable(rows: Cell[][]): Column[] {
   const datesInColumn = rows.filter((row) => parseDate(row[0]) !== null).length;
   const datesInRow = Math.max(0, ...rows.slice(0, 3).map((row) => row.filter((cell) => parseDate(cell) !== null).length));
   if (datesInRow > datesInColumn) {
@@ -98,11 +107,12 @@ export function parseTable(rows: Cell[][]): Series[] {
   const data = rows.slice(first).filter((row) => parseDate(row[0]) !== null);
   const width = Math.max(...data.map((row) => row.length));
   const headers = rows.slice(0, first);
-  const result: Series[] = [];
+  const result: Column[] = [];
   for (let j = 1; j < width; j++) {
-    const name = headers.map((row) => row[j]).filter((o) => o !== null && o !== undefined && o !== "").join(" ") || `S${j}`;
-    const series = toSeries(name, data.map((row) => [parseDate(row[0])!, parseNumber(row[j])]));
-    if (series) result.push(series);
+    // the parts of a name are on several lines in the desktop application
+    const header = headers.map((row) => row[j]).filter((o) => o !== null && o !== undefined && o !== "").join("\n");
+    const series = toSeries(header.replaceAll("\n", " ") || `S${j}`, data.map((row) => [parseDate(row[0])!, parseNumber(row[j])]));
+    if (series) result.push({ ...series, column: j - 1, header });
   }
   return result;
 }
@@ -124,19 +134,23 @@ export function toSeries(name: string, observations: [number, number | null][]):
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
 /** Xml files of JDemetra+: tsworkspace / timeseries / tscollection / data / ts / tsdata */
-function parseXml(text: string): Source["collections"] {
+function parseXml(text: string, file: string): Source["collections"] {
   const doc = new DOMParser().parseFromString(text, "text/xml");
   if (doc.querySelector("parsererror")) throw new Error("Invalid xml file");
   const elements = (parent: ParentNode, name: string) => [...parent.querySelectorAll("*")].filter((o) => o.localName.toLowerCase() === name);
   const attribute = (o: Element, name: string) => [...o.attributes].find((a) => a.localName.toLowerCase() === name)?.value;
-  const read = (parent: ParentNode): Series[] =>
-    elements(parent, "tsdata").flatMap((data) => {
+  const read = (parent: ParentNode, collection: number): Series[] => {
+    const positions = new Map(elements(parent, "ts").map((o, i) => [o, i]));
+    return elements(parent, "tsdata").flatMap((data) => {
       const freq = Number(attribute(data, "freq") ?? attribute(data, "frequency"));
       const year = Number(attribute(data, "ystart") ?? attribute(data, "firstyear"));
       const pos = Number(attribute(data, "pstart") ?? attribute(data, "firstperiod") ?? 1) - 1;
       const values = (elements(data, "data")[0] ?? elements(data, "values")[0])?.textContent?.trim().split(/\s+/).map((o) => (Number.isFinite(Number(o)) ? Number(o) : null));
-      return freq > 0 && year > 0 && values ? [{ name: attribute(data.parentElement!, "name") ?? "series", freq, year, pos, values }] : [];
+      const position = positions.get(data.parentElement!);
+      const link = position === undefined ? undefined : { key: xmlKey(file, collection, position), origin: xmlOrigin(file, collection, position) };
+      return freq > 0 && year > 0 && values ? [{ name: attribute(data.parentElement!, "name") ?? "series", freq, year, pos, values, ...link }] : [];
     });
-  const collections = elements(doc, "tscollection").map((o, i) => ({ name: attribute(o, "name") ?? `Collection ${i + 1}`, series: read(o) }));
-  return collections.length > 0 ? collections : [{ name: "Series", series: read(doc) }];
+  };
+  const collections = elements(doc, "tscollection").map((o, i) => ({ name: attribute(o, "name") ?? `Collection ${i + 1}`, series: read(o, i) }));
+  return collections.length > 0 ? collections : [{ name: "Series", series: read(doc, 0) }];
 }

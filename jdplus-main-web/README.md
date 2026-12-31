@@ -38,13 +38,31 @@ them.
   as soon as `Payloads` knows its type of information; `EngineTest` fails otherwise.
 - The specifications are edited and saved through their `InformationSet` mapping.
 - Java threads are not available in WebAssembly: the user interface starts up to four engines, each in a Web Worker.
-- The workspace is saved in the browser (IndexedDB) and can be saved as a file.
+- The current workspace is saved automatically in the browser (IndexedDB).
+- The workspaces are opened and saved in the format of the desktop application. The browser reads and writes the files;
+  `Workspaces` converts their content. `WorkspaceXml` replaces JAXB, which doesn't work in WebAssembly, with the same xml
+  bindings; `WorkspacesTest` compares the results with what the desktop application reads and writes.
+- The user interface keeps the original files (`DesktopFiles` in `store.ts`): an item that has not been modified is
+  saved as it was, and so are the items that can't be opened. What only exists in the web application (imported data) is
+  in `Web/workspace.json`, in the folder of the workspace.
+
+## Workspaces
+
+- In Chrome and Edge, "Open workspace folder…" opens the folder that contains the xml file of a workspace, and the
+  workspace is saved there. Only the modified files are written, after a copy of the previous ones with the extension
+  `.bak`. A confirmation is asked if another application has modified them in the meantime.
+- In the other browsers, the workspaces are opened from a zip file with the xml file and the folder of same name, and
+  saved as a zip file to extract.
+- A browser can't follow the links with the data files: "Refresh data from files…" asks to select them again, then finds
+  the series by the name of the file and their position (xml, text) or their name (Excel).
 
 ## Differences with the desktop application
 
 - Data come from files (csv, text, Excel `.xlsx`, JDemetra+ xml) or from the samples. Databases (JDBC, ODBC) can't be
   reached from a browser, and the SDMX providers are not available.
-- The workspaces have their own format: those of the desktop application can't be opened.
+- The items of the plugins of the extension projects are kept in the workspaces, but they can't be opened.
+- The data that are not in a workspace must be loaded from their file; a message lists the series concerned. The desktop
+  application gets no link with the series imported from text files in the web application.
 - The likelihood is shown as a heat map instead of a 3D surface.
 - Not available: Search Everywhere, the spreadsheet profiler, the plugins of the extension projects.
 

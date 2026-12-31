@@ -1,7 +1,7 @@
 import type { Series } from "../model";
 import { timeOf } from "../model";
 
-export function download(name: string, content: string, type = "text/plain") {
+export function download(name: string, content: BlobPart, type = "text/plain") {
   const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
